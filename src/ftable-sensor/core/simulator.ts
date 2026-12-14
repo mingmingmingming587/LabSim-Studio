@@ -231,7 +231,19 @@ export function createInitialSensorSnapshot(): SensorBenchSnapshot {
   }
 }
 
-export function createSensorSimulator(initial?: SensorBenchSnapshot) {
+export interface SensorCrossBoxBridge {
+  resolveSlot?: (modId: SensorModId) => SlotId | null
+  onQuickSetup?: (expId: string) => boolean
+  onResetToFactory?: () => boolean
+  onDispatchExternalFrame?: (hex: string) => SensorActionResult | null
+  onStateSync?: (
+    kind: 'install' | 'detach' | 'power' | 'busMode' | 'serialOpen' | 'hostBaud' | 'debugger',
+    payload?: Record<string, unknown>,
+  ) => void
+}
+
+export function createSensorSimulator(initial?: SensorBenchSnapshot, bridge?: SensorCrossBoxBridge) {
+  let activeBridge: SensorCrossBoxBridge | null = bridge ?? null
   const state = reactive<SensorBenchSnapshot>(initial ?? createInitialSensorSnapshot())
   let sampleSeq = state.telemetryHistory.length + 1
 
@@ -251,6 +263,10 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
   }
 
   function getInstalledSlot(modId: SensorModId): SlotId | null {
+    if (activeBridge?.resolveSlot) {
+      const s = activeBridge.resolveSlot(modId)
+      if (s !== undefined) return s
+    }
     for (const s of SLOTS) {
       if (state.slots[s.id] === modId) return s.id
     }
@@ -286,6 +302,7 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
     logEvent('ok', `已吸附安装【${spec.name}】至 ${slotId}`)
     if (slotId === 'SL07T' || slotId === 'SL08T') markStep('st01-slot')
     if (getInstalledSlot('cc2530Sensor1')) markStep('cc01-install')
+    activeBridge?.onStateSync?.('install', { modId, slotId })
     return { ok: true, message: `已将 ${spec.shortName} 吸附到 ${slotId}` }
   }
 
@@ -294,10 +311,17 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
       return { ok: false, message: '严禁带电拆卸！请先断开实验箱 12V 电源。' }
     }
     const mod = state.slots[slotId]
-    if (!mod) return { ok: false, message: `${slotId} 当前空闲。` }
+    if (!mod) {
+      if (activeBridge?.onStateSync) {
+        activeBridge.onStateSync('detach', { slotId })
+        return { ok: true, message: `已清理 ${slotId}` }
+      }
+      return { ok: false, message: `${slotId} 当前空闲。` }
+    }
     state.slots[slotId] = null
     if (state.debuggerAttachedSlot === slotId) state.debuggerAttachedSlot = null
     logEvent('info', `已从 ${slotId} 拆下【${SENSOR_MODULES[mod].shortName}】`)
+    activeBridge?.onStateSync?.('detach', { slotId })
     return { ok: true, message: `已拆下 ${SENSOR_MODULES[mod].shortName}` }
   }
 
@@ -314,16 +338,19 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
       state.act.alarmOn = false
       logEvent('info', '2号实验箱 12V 电源断开，全部执行器安全归位停止。')
     }
+    activeBridge?.onStateSync?.('power', { on })
   }
 
   function setBusMode(mode: 'rs485' | 'rs232') {
     state.busMode = mode
     logEvent('info', `总线选择开关切换至 ${mode === 'rs485' ? 'AUTO RS485 (0x1F)' : 'MANUAL RS232 (0x1E)'}`)
+    activeBridge?.onStateSync?.('busMode', { mode })
   }
 
   function openSerial(open: boolean) {
     state.serialOpen = open
     logEvent(open ? 'ok' : 'info', open ? `串口 ${state.comPort} 已连通 (${state.hostBaud} bps)` : `串口 ${state.comPort} 已断开`)
+    activeBridge?.onStateSync?.('serialOpen', { open })
   }
 
   function attachDebugger(slotId: SlotId | null) {
@@ -332,6 +359,7 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
       const m = SENSOR_MODULES[state.slots[slotId]!]
       logEvent('info', `已接驳 ${m.debuggerName} 仿真排线至 ${slotId}【${m.shortName}】`)
     }
+    activeBridge?.onStateSync?.('debugger', { slotId })
   }
 
   function checkModuleReady(modId: SensorModId): SensorActionResult {
@@ -854,6 +882,12 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
     const cmdDesc = segs.find((s) => s.label === '指令码')?.meaning ?? '泛太帧'
     logPacket({ direction: 'TX', sourceLabel: '自定义 HEX 下发', summary: cmdDesc, hex: parsed.frame.hex })
 
+    // 若目标为 1号箱 (01:xx) 或 3号箱 (03:xx)，经跨箱总线桥转发
+    if ((parsed.frame.targetId[2] === 0x01 || parsed.frame.targetId[2] === 0x03) && activeBridge?.onDispatchExternalFrame) {
+      const extRes = activeBridge.onDispatchExternalFrame(parsed.frame.hex)
+      if (extRes) return extRes
+    }
+
     // 匹配本地控制或采集响应
     const { cmdCategory, cmdCode, payload } = parsed.frame
     if (cmdCategory === 0x06) {
@@ -883,6 +917,7 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
   }
 
   function setupExperimentQuick(expId: string) {
+    if (activeBridge?.onQuickSetup?.(expId)) return
     const exp = SENSOR_EXPERIMENTS.find((e) => e.id === expId)
     if (!exp) return
     state.activeExperimentId = expId
@@ -930,13 +965,27 @@ export function createSensorSimulator(initial?: SensorBenchSnapshot) {
   }
 
   function resetToFactory() {
+    if (activeBridge?.onResetToFactory?.()) return
     const fresh = createInitialSensorSnapshot()
     Object.assign(state, fresh)
     logEvent('ok', '已执行 2号实验箱（传感器与执行器）出厂恢复：全部硬件槽位与状态已重置。')
   }
 
+  function setBridge(b: SensorCrossBoxBridge | null) {
+    activeBridge = b
+  }
+
+  function setHostBaud(baud: number) {
+    state.hostBaud = baud
+    activeBridge?.onStateSync?.('hostBaud', { baud })
+  }
+
   return {
     state,
+    setBridge,
+    setHostBaud,
+    logPacket,
+    logEvent,
     getInstalledSlot,
     installModule,
     detachModule,

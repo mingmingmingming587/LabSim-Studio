@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { bytesToHex, encodeEm4100ConfigBytes, hexToBytes } from '../../core/protocol'
 import type { BenchSnapshot, FTableSimulator } from '../../core/simulator'
+import CrossBoxGateControls from '../../../ftable-shared/CrossBoxGateControls.vue'
 
 const props = defineProps<{
   sim: FTableSimulator
@@ -145,22 +146,28 @@ function verifyGatePass() {
   gateCardNo.value = cardNo
   const hit = props.state.lfGateWhitelist.find((x) => x.cardNo === cardNo)
   if (hit) {
-    props.state.lfGateStatus = 'open'
-    props.sim.triggerStepperGate(true)
+    const gate = props.sim.triggerStepperGate(true, '1.7低频门禁')
+    props.state.lfGateStatus = gate.ok ? 'open' : 'closed'
     props.sim.markStep('cmd_open')
-    applyRes({ ok: true, message: `门禁鉴权通过！【${hit.owner}】卡号 ${cardNo}，已联动步进电机开门！` })
+    applyRes({
+      ok: gate.ok,
+      message: gate.ok
+        ? `门禁鉴权通过！【${hit.owner}】卡号 ${cardNo}，${gate.message}`
+        : `卡号鉴权通过，但门禁执行未动作：${gate.message}`,
+    })
   } else {
     props.state.lfGateStatus = 'denied'
-    props.sim.sendCommand('lf125k', 0x06, 0x2d, [0x01, 0, 0, 0, 0, 0, 0, 0, 0])
+    const alarmRes = props.sim.triggerAlarmFeedback(true, 'lf125k', '125K门禁非法卡')
     props.sim.markStep('cmd_open')
-    applyRes({ ok: false, message: `非法卡片拒绝通行！卡号 ${cardNo} 未注册，蜂鸣器报警！` })
+    applyRes({ ok: false, message: `非法卡片拒绝通行！卡号 ${cardNo} 未注册；${alarmRes.message}` })
   }
 }
 
 function closeGate() {
   props.state.lfGateStatus = 'closed'
-  props.sim.triggerStepperGate(false)
-  applyRes({ ok: true, message: '门禁已关闭复位（0°）' })
+  props.sim.triggerAlarmFeedback(false, 'lf125k')
+  const gate = props.sim.triggerStepperGate(false, '1.7门禁关门')
+  applyRes({ ok: gate.ok, message: gate.ok ? `门禁已关闭复位（${gate.message}）` : gate.message })
 }
 </script>
 
@@ -283,7 +290,8 @@ function closeGate() {
 
     <!-- 1.7 低频卡门禁系统综合实验 -->
     <div v-else-if="expId === 'lf-7'" class="panel-card scenario-card">
-      <h4>实验 1.7 · 智能低频卡门禁系统（联动步进电机 00 00 02 0B）</h4>
+      <h4>实验 1.7 · 智能低频卡门禁系统（跨箱调用 2号箱执行器 02:0B &amp; 报警 02:05）</h4>
+      <CrossBoxGateControls :sim="sim" :state="state" :allow-magnet="true" :show-alarm-status="true" />
       <div class="scenario-stage gate-stage" :class="state.lfGateStatus">
         <div class="gate-visual">
           <div class="door-frame">

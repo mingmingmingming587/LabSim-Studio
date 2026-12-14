@@ -137,6 +137,29 @@ export interface FingerProp {
   sig: string
 }
 
+export type GateActuatorMode = 'stepper' | 'servo' | 'both' | 'magnet'
+
+export interface FTableCrossBoxBridge {
+  resolveSlot?: (modId: ModuleId) => string | null
+  onQuickSetup?: (expId: string) => boolean
+  onResetToFactory?: () => boolean
+  onStateSync?: (
+    kind: 'install' | 'detach' | 'power' | 'busMode' | 'serialOpen' | 'hostBaud' | 'jlink',
+    payload?: Record<string, unknown>,
+  ) => void
+  onTriggerGate?: (
+    open: boolean,
+    mode: GateActuatorMode,
+    contextLabel?: string,
+  ) => CommandExecutionResult | null
+  onTriggerExternalAlarm?: (
+    turnOn: boolean,
+    contextLabel?: string,
+  ) => CommandExecutionResult | null
+  onSyncExternalDisplay?: (info: { digits?: [number, number]; oledText?: string }) => void
+  onDispatchExternalFrame?: (tx: ProtocolFrame) => CommandExecutionResult | null
+}
+
 export interface BenchSnapshot {
   power: boolean
   busMode: BusMode
@@ -210,9 +233,10 @@ export interface BenchSnapshot {
   fpDatabase: Record<number, { owner: string; sig: string }>
   fpLockState: 'locked' | 'unlocked' | 'alarm'
   fpFailStreak: number
-  // Stepper Motor Actuator
+  // Stepper Motor & Cross-Box Gate Actuator
   stepperAngleDeg: number
   stepperLastAction: string
+  gateActuatorMode: GateActuatorMode
   // Logs & Progress
   protocolLogs: ProtocolLogEntry[]
   eventLogs: EventLogEntry[]
@@ -501,9 +525,10 @@ export function createInitialBenchState(): BenchSnapshot {
     fpLockState: 'locked',
     fpFailStreak: 0,
 
-    // Stepper
+    // Stepper & Cross-Box Actuator
     stepperAngleDeg: 0,
     stepperLastAction: '待命 (0°)',
+    gateActuatorMode: 'both',
 
     protocolLogs: [],
     eventLogs: [],
@@ -526,9 +551,15 @@ let logSeq = 1
 export class FTableSimulator {
   public state: BenchSnapshot
   private activeResponderAddr: [number, number, number, number] | null = null
+  private bridge: FTableCrossBoxBridge | null = null
 
-  constructor(initial?: BenchSnapshot) {
+  constructor(initial?: BenchSnapshot, bridge?: FTableCrossBoxBridge) {
     this.state = initial ?? createInitialBenchState()
+    if (bridge) this.bridge = bridge
+  }
+
+  public setBridge(bridge: FTableCrossBoxBridge | null) {
+    this.bridge = bridge
   }
 
   public addEvent(level: EventLogEntry['level'], text: string) {
@@ -563,6 +594,10 @@ export class FTableSimulator {
   }
 
   public findModuleSlot(moduleId: ModuleId): string | null {
+    if (this.bridge?.resolveSlot) {
+      const bridged = this.bridge.resolveSlot(moduleId)
+      if (bridged !== undefined) return bridged
+    }
     for (const [slotId, mod] of Object.entries(this.state.slots)) {
       if (mod === moduleId) return slotId
     }
@@ -610,6 +645,7 @@ export class FTableSimulator {
     this.markStep('mount')
     const msg = `已将【${spec.name}】磁吸装配至 ${slotId}（弹簧顶针已接触）。`
     this.addEvent('ok', msg)
+    this.bridge?.onStateSync?.('install', { moduleId, slotId })
     return { ok: true, message: msg }
   }
 
@@ -620,11 +656,18 @@ export class FTableSimulator {
       return { ok: false, message: msg }
     }
     const mod = this.state.slots[slotId]
-    if (!mod) return { ok: false, message: '槽位为空' }
+    if (!mod) {
+      if (this.bridge?.onStateSync) {
+        this.bridge.onStateSync('detach', { slotId })
+        return { ok: true, message: `已清理 ${slotId}` }
+      }
+      return { ok: false, message: '槽位为空' }
+    }
     if (this.state.jlinkAttachedSlot === slotId) this.state.jlinkAttachedSlot = null
     this.state.slots[slotId] = null
     const msg = `已从 ${slotId} 拆下【${MODULES[mod].name}】。`
     this.addEvent('info', msg)
+    this.bridge?.onStateSync?.('detach', { slotId })
     return { ok: true, message: msg }
   }
 
@@ -665,6 +708,7 @@ export class FTableSimulator {
       this.state.rf24gTagBuzzerOn = false
       this.addEvent('info', 'F-Table 底座已断电，现在可以安全插拔磁吸模块。')
     }
+    this.bridge?.onStateSync?.('power', { on })
   }
 
   public setBusMode(mode: BusMode) {
@@ -675,6 +719,7 @@ export class FTableSimulator {
         ? '模式旋钮切至【自动模式 / AUTO】：RS485 总线通信（协议通信类型 0x1F）。'
         : '模式旋钮切至【手动模式 / MANUAL】：RS232 点对点通信（协议通信类型 0x1E）。',
     )
+    this.bridge?.onStateSync?.('busMode', { mode })
   }
 
   public setSerialOpen(open: boolean) {
@@ -686,15 +731,20 @@ export class FTableSimulator {
       this.state.uhfPollingMode = 'off'
       this.addEvent('info', `虚拟串口 ${this.state.comPort} 已关闭。`)
     }
+    this.bridge?.onStateSync?.('serialOpen', { open })
   }
 
   public setHostBaud(baud: number) {
     this.state.hostBaud = baud
     this.addEvent('info', `上位机虚拟串口波特率已设为 ${baud} bps。`)
+    this.bridge?.onStateSync?.('hostBaud', { baud })
   }
 
   /** 一键装配指定实验所需硬件（用于快速体验/教学演示） */
   public quickSetupExperiment(expId: string) {
+    if (this.bridge?.onQuickSetup?.(expId)) {
+      return
+    }
     const exp = getExperimentById(expId)
     this.setPower(false)
     for (const s of SLOTS) this.state.slots[s.id] = null
@@ -731,6 +781,9 @@ export class FTableSimulator {
 
   /** 一键恢复出厂设置：还原全部模块固件、槽位、卡片存储、钱包、白名单与总线配置 */
   public resetToFactory() {
+    if (this.bridge?.onResetToFactory?.()) {
+      return
+    }
     const fresh = createInitialBenchState()
     Object.assign(this.state, fresh)
     this.addEvent('ok', '已恢复出厂默认设置：所有模块固件、槽位、卡片数据与串口参数均已还原。')
@@ -742,15 +795,19 @@ export class FTableSimulator {
     if (slotId === null) {
       this.state.jlinkAttachedSlot = null
       this.addEvent('info', '已断开 J-Link ARM 仿真器 20P 排线。')
+      this.bridge?.onStateSync?.('jlink', { slotId: null })
       return { ok: true, message: '已断开 J-Link 排线' }
     }
     const mod = this.state.slots[slotId]
-    if (!mod) {
+    if (!mod && !this.bridge?.onStateSync) {
       return { ok: false, message: `槽位 ${slotId} 未安装模块，无法连接 J-Link 排线。` }
     }
     this.state.jlinkAttachedSlot = slotId
-    const msg = `J-Link 20P 灰色排线已连接至 ${slotId}【${MODULES[mod].name}】调试口 U14。`
+    const msg = mod
+      ? `J-Link 20P 灰色排线已连接至 ${slotId}【${MODULES[mod].name}】调试口 U14。`
+      : `调试排线已连接至 ${slotId}。`
     this.addEvent('ok', msg)
+    this.bridge?.onStateSync?.('jlink', { slotId })
     return { ok: true, message: msg }
   }
 
@@ -906,6 +963,11 @@ export class FTableSimulator {
 
     // 在当前已安装的模块中查找目标 RS485 地址（使用已烧录的固件地址，并支持 (cmdType & 0x02) === 0 广播寻址）
     const isBroadcast = (tx.cmdType & 0x02) === 0
+    if (!isBroadcast && this.bridge?.onDispatchExternalFrame && tx.targetId[2] === 0x02) {
+      const extRes = this.bridge.onDispatchExternalFrame(tx)
+      if (extRes) return extRes
+    }
+
     const installedWired = Object.values(this.state.slots).filter(
       (modId): modId is ModuleId => Boolean(modId) && modId !== 'rf24gTag',
     )
@@ -921,9 +983,21 @@ export class FTableSimulator {
       matchedId =
         installedWired.find(
           (id) =>
+            id !== 'stepperMotor' &&
             this.state.modules[id].flashed &&
             this.state.modules[id].firmwareConfig.baudRate === this.state.hostBaud,
-        ) ?? installedWired[0]
+        ) ??
+        installedWired.find(
+          (id) =>
+            this.state.modules[id].flashed &&
+            this.state.modules[id].firmwareConfig.baudRate === this.state.hostBaud,
+        ) ??
+        installedWired[0]
+    }
+
+    if (!matchedId && !isBroadcast && this.bridge?.onDispatchExternalFrame) {
+      const extRes = this.bridge.onDispatchExternalFrame(tx)
+      if (extRes) return extRes
     }
 
     if (!matchedId) {
@@ -2469,15 +2543,45 @@ export class FTableSimulator {
     return { ok: false, message: `步进电机模块未实现指令 0x${toHexByte(tx.cmdCategory)} 0x${toHexByte(tx.cmdCode)}` }
   }
 
-  /** 辅助：触发步进电机开门/关门（若已安装则走真实 0x06 0x59 总线帧，未安装也给出清晰提示） */
-  public triggerStepperGate(open: boolean): CommandExecutionResult {
+  /** 辅助：触发道闸/门锁执行器（支持 2号箱 00:02:0B 步进 0x59 / PWM舵机 0x51 / 双联动 或 00:02:04 电插锁 0x4D） */
+  public triggerGateActuator(
+    open: boolean,
+    mode: GateActuatorMode = this.state.gateActuatorMode ?? 'both',
+    contextLabel?: string,
+  ): CommandExecutionResult {
+    if (this.bridge?.onTriggerGate) {
+      const bridged = this.bridge.onTriggerGate(open, mode, contextLabel)
+      if (bridged) return bridged
+    }
     const angle = this.state.modules.stepperMotor.firmwareConfig.extras.LOCK_OPEN_ANGLE_DEG ?? 90
     if (!this.findModuleSlot('stepperMotor')) {
       this.state.stepperAngleDeg = open ? angle : 0
       this.state.stepperLastAction = open ? `软件模拟抬杆 (${angle}°)` : '软件模拟落杆 (0°)'
-      return { ok: true, message: '（未装步进电机硬件模块，已仅同步场景动画；装入左侧小槽可发真实 0x06 0x59 帧）' }
+      return { ok: true, message: '（未装 2号箱执行器模块 02:0B，已仅同步场景动画；装入左侧小槽可发真实 0x06 0x59/0x51 帧）' }
     }
     return this.sendCommand('stepperMotor', 0x06, 0x59, [open ? 0x01 : 0x02, ...uint16ToBytes(angle), 0, 0, 0, 0, 0, 0, 0, 0])
+  }
+
+  /** 兼容旧调用：触发道闸/门锁动作 */
+  public triggerStepperGate(open: boolean, contextLabel?: string): CommandExecutionResult {
+    return this.triggerGateActuator(open, this.state.gateActuatorMode ?? 'both', contextLabel)
+  }
+
+  /** 跨箱报警：优先调用 2号箱 I/O 交互模块 (00:02:05) 0x06 0x5B 声光报警，未装时回退读卡器板载蜂鸣器 0x06 0x2D */
+  public triggerAlarmFeedback(turnOn: boolean, fallbackMod: ModuleId, contextLabel?: string): CommandExecutionResult {
+    if (this.bridge?.onTriggerExternalAlarm) {
+      const ext = this.bridge.onTriggerExternalAlarm(turnOn, contextLabel)
+      if (ext) return ext
+    }
+    if (!turnOn) {
+      return { ok: true, message: '报警提示已静音' }
+    }
+    return this.sendCommand(fallbackMod, 0x06, 0x2d, [0x01, 0, 0, 0, 0, 0, 0, 0, 0])
+  }
+
+  /** 跨箱显示联动：若装有 2号箱显示扩展板 (00:02:06)，同步刷新数码管与 OLED */
+  public syncDisplayFeedback(info: { digits?: [number, number]; oledText?: string }) {
+    this.bridge?.onSyncExternalDisplay?.(info)
   }
 }
 

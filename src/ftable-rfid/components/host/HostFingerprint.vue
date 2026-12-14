@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import type { BenchSnapshot, FTableSimulator } from '../../core/simulator'
 import { uint16ToBytes } from '../../core/protocol'
+import CrossBoxGateControls from '../../../ftable-shared/CrossBoxGateControls.vue'
 
 const props = defineProps<{
   sim: FTableSimulator
@@ -68,18 +69,23 @@ function cmdSmartLockVerify() {
   const maxFail = props.state.modules.fingerprint.firmwareConfig.extras.MAX_FAIL_ALARM_COUNT ?? 3
 
   if (r3.ok && r3.data?.matched) {
-    props.state.fpLockState = 'unlocked'
     props.state.fpFailStreak = 0
-    props.sim.triggerStepperGate(true)
+    const gate = props.sim.triggerStepperGate(true, '6.3指纹开锁')
+    props.state.fpLockState = gate.ok ? 'unlocked' : 'locked'
     props.sim.markStep('cmd_unlock')
-    applyRes({ ok: true, message: `生物认证通过！【${r3.data.owner}】页号 #${r3.data.page}，步进电机已旋转开锁！` })
+    applyRes({
+      ok: gate.ok,
+      message: gate.ok
+        ? `生物认证通过！【${r3.data.owner}】页号 #${r3.data.page}，${gate.message}`
+        : `指纹核验通过，但执行开锁失败：${gate.message}`,
+    })
   } else {
     props.state.fpFailStreak += 1
     if (props.state.fpFailStreak >= maxFail) {
       props.state.fpLockState = 'alarm'
-      props.sim.sendCommand('fingerprint', 0x06, 0x2d, [0x01, 0, 0, 0, 0, 0, 0, 0, 0])
+      const alarmRes = props.sim.triggerAlarmFeedback(true, 'fingerprint', '指纹锁入侵报警')
       props.sim.markStep('cmd_alarm')
-      applyRes({ ok: false, message: `🚨 非法指纹连续失败 ${props.state.fpFailStreak} 次，已触发智能锁防盗蜂鸣报警！` })
+      applyRes({ ok: false, message: `🚨 非法指纹连续失败 ${props.state.fpFailStreak} 次；${alarmRes.message}` })
     } else {
       props.state.fpLockState = 'locked'
       applyRes({ ok: false, message: `指纹验证未通过（连续失败 ${props.state.fpFailStreak}/${maxFail} 次）` })
@@ -90,8 +96,9 @@ function cmdSmartLockVerify() {
 function cmdRelock() {
   props.state.fpLockState = 'locked'
   props.state.fpFailStreak = 0
-  props.sim.triggerStepperGate(false)
-  applyRes({ ok: true, message: '智能门锁已上锁复位（0°）' })
+  props.sim.triggerAlarmFeedback(false, 'fingerprint')
+  const gate = props.sim.triggerStepperGate(false, '6.3指纹关锁')
+  applyRes({ ok: gate.ok, message: gate.ok ? `智能门锁已上锁复位（${gate.message}）` : gate.message })
 }
 </script>
 
@@ -151,7 +158,8 @@ function cmdRelock() {
 
     <!-- 6.3 指纹智能门锁综合实验 -->
     <div v-else-if="expId === 'fp-3'" class="panel-card scenario-card">
-      <h4>实验 6.3 · 生物识别指纹智能门锁综合系统</h4>
+      <h4>实验 6.3 · 生物识别指纹智能门锁综合系统（跨箱调用 2号箱执行器 02:0B &amp; 报警 02:05）</h4>
+      <CrossBoxGateControls :sim="sim" :state="state" :allow-magnet="true" :show-alarm-status="true" />
       <div class="scenario-stage lock-stage" :class="state.fpLockState">
         <div class="lock-visual">
           <div class="lock-icon">

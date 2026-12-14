@@ -233,6 +233,9 @@ export function hydrateWorkspace(rawJson: string): { bench: BenchSnapshot; ui: P
     if (!['all', 'default', 'no_1d', 'allow_1d'].includes(fresh.barcodeTypeMode)) {
       fresh.barcodeTypeMode = fresh.barcodeEnable1D ? 'all' : 'no_1d'
     }
+    if (saved.gateActuatorMode && ['stepper', 'servo', 'both', 'magnet'].includes(saved.gateActuatorMode)) {
+      fresh.gateActuatorMode = saved.gateActuatorMode
+    }
 
     // 恢复协议流水（重建 frame 与字节拆解视图）
     if (Array.isArray(saved.protocolLogs)) {

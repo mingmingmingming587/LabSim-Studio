@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { MODULES, type ChapterId, type ModuleId } from '../core/catalog'
 import { bytesToHex } from '../core/protocol'
 import type { BenchSnapshot, FTableSimulator } from '../core/simulator'
 import type { SourceAnchor, SourceJumpRequest } from '../core/sourceCatalog'
 import { SOURCE_CHALLENGES } from '../core/sourceChallenges'
+import type { UnifiedBenchController } from '../../ftable-shared/unifiedBench'
 import SourceExplorer from './SourceExplorer.vue'
 import SourceChallenge from './SourceChallenge.vue'
 
@@ -28,7 +29,8 @@ const emit = defineEmits<{
   (e: 'notify', level: 'ok' | 'warn' | 'error' | 'info', msg: string): void
 }>()
 
-const allModules = Object.keys(MODULES) as ModuleId[]
+const bench = inject<UnifiedBenchController | null>('ftableUnifiedBench', null)
+const allModules = (Object.keys(MODULES) as ModuleId[]).filter((id) => !bench || id !== 'stepperMotor')
 const editorCode = ref(props.state.modules[props.targetModule].firmwareCode)
 const buildLogs = ref<string[]>([])
 const buildOk = ref<boolean | null>(null)
@@ -174,6 +176,15 @@ function applyPreset(kind: 'baud115200' | 'addr09' | 'autoAnt' | 'pin654321' | '
         </span>
         <button type="button" class="btn-outline" :disabled="!installedSlot" @click="handleToggleJLink">
           {{ isJLinkConnected ? '🔌 断开 J-Link' : '🔗 连接 J-Link 20P' }}
+        </button>
+        <button
+          v-if="bench"
+          type="button"
+          class="mini-tool-btn"
+          title="跳转 2号箱编译烧录执行器(步进+舵机)与 I/O 报警模块"
+          @click="bench.openCourseFlasherFor('stm32Actuator', 'compiler')"
+        >
+          ⚙ 去2号箱烧录执行器
         </button>
       </div>
     </div>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import type { ModuleId } from '../core/catalog'
 import { calcCrc8, hexToBytes, toHexByte } from '../core/protocol'
 import type { BenchSnapshot, FTableSimulator, ProtocolLogEntry } from '../core/simulator'
 import { resolveSourceForFrame, type SourceJumpRequest } from '../core/sourceCatalog'
+import type { UnifiedBenchController } from '../../ftable-shared/unifiedBench'
+import type { UnifiedModuleId } from '../../ftable-shared/unifiedCatalog'
 
 const props = defineProps<{
   sim: FTableSimulator
@@ -14,6 +16,7 @@ const emit = defineEmits<{
   (e: 'inspect-source', req: SourceJumpRequest): void
 }>()
 
+const bench = inject<UnifiedBenchController | null>('ftableUnifiedBench', null)
 const filterDir = ref<'ALL' | 'TX' | 'RX' | 'UPLOAD' | 'ERR'>('ALL')
 const selectedLogId = ref<number | null>(null)
 const customHex = ref('FE 1F 0A 0F 00 00 00 00 00 00 03 01 0C 17 01 00 4F FF')
@@ -40,6 +43,20 @@ const inspectedSourceJump = computed<SourceJumpRequest | null>(() => {
     liveAddrs[id as ModuleId] = rt.firmwareConfig.rs485Addr
   }
   return resolveSourceForFrame(frame, liveAddrs)
+})
+
+const inspectedBox2Target = computed<UnifiedModuleId | null>(() => {
+  if (!bench) return null
+  const frame = inspectedEntry.value?.frame
+  if (!frame) return null
+  const devAddr = frame.localId[2] !== 0 ? frame.localId : frame.targetId
+  if (devAddr[2] !== 0x02) return null
+  if (devAddr[3] === 0x0b) return 'stm32Actuator'
+  if (devAddr[3] === 0x05) return 'stm32Io'
+  if (devAddr[3] === 0x04) return 'stm32Switch'
+  if (devAddr[3] === 0x02) return 'stm32Detect'
+  if (devAddr[3] === 0x01) return 'stm32Env'
+  return null
 })
 
 function fixCustomCrc() {
@@ -86,6 +103,14 @@ function clearLogs() {
             @click="emit('inspect-source', inspectedSourceJump!)"
           >
             🔍 查看实板源码 ({{ inspectedSourceJump.funcName }}())
+          </button>
+          <button
+            v-else-if="inspectedBox2Target && bench"
+            type="button"
+            class="btn-primary mini-jump-btn"
+            @click="bench.openCourseFlasherFor(inspectedBox2Target, 'real')"
+          >
+            🔍 跳转 2号箱实板源码 ({{ inspectedBox2Target }})
           </button>
         </div>
       </div>

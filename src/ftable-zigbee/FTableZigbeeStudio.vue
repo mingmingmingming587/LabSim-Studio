@@ -1,40 +1,33 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import '../ftable-rfid/style.css'
-import '../ftable-shared/shared-extra.css'
-import {
-  POGO_PINOUT,
-  SLOTS,
-  type SlotId,
-  type SourceJumpRequest,
-} from '../ftable-shared/platform'
+import type { SourceJumpRequest } from '../ftable-shared/platform'
+import type { UnifiedBenchController } from '../ftable-shared/unifiedBench'
 import SharedSourceChallenge from '../ftable-shared/SharedSourceChallenge.vue'
 import SharedSourceExplorer from '../ftable-shared/SharedSourceExplorer.vue'
 import {
-  ZB_CHAPTERS,
   ZB_EXPERIMENTS,
   ZB_MODULES,
   type ZbChapterId,
   type ZbNodeId,
 } from './core/catalog'
-import { clearZbSnapshot, loadZbSnapshot, saveZbSnapshot } from './core/persistence'
-import { bytesToHex, dissectZigbeeHex } from './core/protocol'
-import { createZbSimulator } from './core/simulator'
+import { dissectZigbeeHex } from './core/protocol'
 import { ZB_SOURCE_MAPPINGS } from './core/sourceCatalog'
 import { ZB_SOURCE_CHALLENGES } from './core/sourceChallenges'
 
-const sim = createZbSimulator(loadZbSnapshot() ?? undefined)
-const state = sim.state
+const props = defineProps<{
+  unified: UnifiedBenchController
+}>()
 
-const activeChapter = ref<ZbChapterId>(
+const sim = props.unified.zbSim
+const state = sim.state
+const chassis = props.unified.chassis
+
+const activeChapter = computed<ZbChapterId>(() =>
   ZB_EXPERIMENTS.find((e) => e.id === state.activeExperimentId)?.chapter ?? 'basic',
 )
 const activeTab = ref<'host' | 'protocol' | 'flasher' | 'guide'>('host')
 const flasherSubMode = ref<'compiler' | 'real' | 'challenge'>('compiler')
-const selectedModule = ref<ZbNodeId | null>(null)
 const flashTargetId = ref<ZbNodeId>('zbCoord')
-const hoveredPinout = ref<SlotId | null>(null)
-const drawerTab = ref<'modules' | 'env'>('modules')
 const selectedPacketHex = ref('')
 const customHexInput = ref('CC BB BB DD')
 const transparentText = ref('SeaIOT_ZigBee_OK')
@@ -49,15 +42,8 @@ const codeDrafts = reactive<Record<ZbNodeId, string>>({
 const compileLogs = ref<string[]>(['等待通过 CC Debugger 10P 下载固件...'])
 const compiling = ref(false)
 const sourceJumpReq = ref<SourceJumpRequest | null>(null)
-const toast = ref<{ level: 'ok' | 'warn' | 'error' | 'info'; message: string } | null>(null)
-let toastTimer: ReturnType<typeof setTimeout> | null = null
 
-const smallSlots = computed(() => SLOTS.filter((s) => s.size === 'small'))
-const largeSlots = computed(() => SLOTS.filter((s) => s.size === 'large'))
 const nodeIds = computed(() => Object.keys(ZB_MODULES) as ZbNodeId[])
-const chapterExperiments = computed(() =>
-  ZB_EXPERIMENTS.filter((e) => e.chapter === activeChapter.value),
-)
 const activeExp = computed(
   () => ZB_EXPERIMENTS.find((e) => e.id === state.activeExperimentId) ?? ZB_EXPERIMENTS[0],
 )
@@ -68,6 +54,25 @@ const dissectedPacket = computed(() => {
 const sourceBundleKey = computed(() =>
   activeExp.value.chapter === 'transparent' ? 'zigbeeTransparent' : 'zigbeeBasic',
 )
+
+watch(
+  () => chassis.pendingFlasherTarget,
+  (req) => {
+    if (!req || req.course !== 'zigbee') return
+    if (req.targetId in ZB_MODULES) flashTargetId.value = req.targetId as ZbNodeId
+    activeTab.value = 'flasher'
+    flasherSubMode.value = req.mode === 'real' ? 'real' : req.mode === 'challenge' ? 'challenge' : 'compiler'
+    chassis.pendingFlasherTarget = null
+  },
+  { immediate: true },
+)
+
+const box2RelaySlotStatus = computed(() => ({
+  actuator: props.unified.getInstalledSlot('stm32Actuator'),
+  io: props.unified.getInstalledSlot('stm32Io'),
+  sw: props.unified.getInstalledSlot('stm32Switch'),
+  detect: props.unified.getInstalledSlot('stm32Detect'),
+}))
 
 // 计算拓扑 SVG 节点二维坐标（星状 vs 树状分层）
 const topologyNodes = computed(() => {
@@ -134,57 +139,12 @@ const topologyEdges = computed(() => {
 })
 
 function notify(level: 'ok' | 'warn' | 'error' | 'info', message: string) {
-  toast.value = { level, message }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => {
-    toast.value = null
-  }, 4200)
+  props.unified.emitToast(level, message)
 }
 
 function handleAction(res: { ok: boolean; message: string; hex?: string }) {
   notify(res.ok ? 'ok' : 'warn', res.message)
   if (res.hex) selectedPacketHex.value = res.hex.split('\n')[0]
-}
-
-function switchChapter(ch: ZbChapterId) {
-  activeChapter.value = ch
-  const first = ZB_EXPERIMENTS.find((e) => e.chapter === ch)
-  if (first) selectExperiment(first.id)
-}
-
-function selectExperiment(expId: string) {
-  state.activeExperimentId = expId
-  const exp = ZB_EXPERIMENTS.find((e) => e.id === expId)
-  if (exp) activeChapter.value = exp.chapter
-}
-
-function quickSetup() {
-  sim.setupExperimentQuick(activeExp.value.id)
-  notify('ok', `已一键装配并组网【${activeExp.value.code} ${activeExp.value.title}】`)
-}
-
-function handleSlotClick(slotId: SlotId) {
-  if (selectedModule.value) {
-    const res = sim.installModule(selectedModule.value, slotId)
-    notify(res.ok ? 'ok' : 'warn', res.message)
-    if (res.ok) selectedModule.value = null
-    return
-  }
-  const inst = state.slots[slotId]
-  if (inst) {
-    flashTargetId.value = inst
-  }
-}
-
-function handleDrop(ev: DragEvent, slotId: SlotId) {
-  const id = ev.dataTransfer?.getData('text/plain') as ZbNodeId | undefined
-  if (!id || !(id in ZB_MODULES)) return
-  const res = sim.installModule(id, slotId)
-  notify(res.ok ? 'ok' : 'warn', res.message)
-}
-
-function toggleDebugger(slotId: SlotId) {
-  sim.attachDebugger(state.debuggerAttachedSlot === slotId ? null : slotId)
 }
 
 function compileAndFlash() {
@@ -204,321 +164,33 @@ function openRealSource(req?: SourceJumpRequest) {
   if (state.activeExperimentId === 'zb-exp1') sim.markStep('zb1-inspect')
 }
 
-function handleFactoryReset() {
-  clearZbSnapshot()
-  sim.resetToFactory()
-  for (const id of nodeIds.value) codeDrafts[id] = ZB_MODULES[id].defaultFirmwareCode
-  notify('ok', '1号实验箱已恢复出厂初始状态。')
-}
-
-let saveTimer: ReturnType<typeof setTimeout> | null = null
-watch(
-  state,
-  () => {
-    if (saveTimer) clearTimeout(saveTimer)
-    saveTimer = setTimeout(() => saveZbSnapshot(state), 350)
-  },
-  { deep: true },
-)
-
 onBeforeUnmount(() => {
-  if (saveTimer) clearTimeout(saveTimer)
-  if (toastTimer) clearTimeout(toastTimer)
+  // unified cleanup handled by parent bench
 })
 </script>
 
 <template>
-  <div class="ftable-rfid-root">
-    <!-- 顶部课程与实验导航栏（严格复刻3号箱工业级深海蓝导航与胶囊风格） -->
-    <div class="studio-topbar">
-      <div class="topbar-brand">
-        <span class="brand-badge">SeaIOT-FTable-02 · 1号箱</span>
-        <div class="brand-text">
-          <strong>物联网通信技术（ZigBee / Z-Stack）仿真实验室</strong>
-          <small>IAR EW8051 · CC Debugger 10P · 星状/树状自愈拓扑 · 透明传输 V2.45155</small>
-        </div>
-      </div>
-
-      <nav class="chapter-pills" aria-label="课程章节选择">
-        <button
-          v-for="ch in ZB_CHAPTERS"
-          :key="ch.id"
-          type="button"
-          :class="{ active: activeChapter === ch.id }"
-          @click="switchChapter(ch.id)"
-        >
-          {{ ch.label }}
-        </button>
-      </nav>
-
-      <div class="exp-bar">
-        <select :value="activeExp.id" class="exp-select" @change="selectExperiment(($event.target as HTMLSelectElement).value)">
-          <option v-for="e in chapterExperiments" :key="e.id" :value="e.id">
-            {{ e.code }} · {{ e.title }}
-          </option>
+  <!-- 右侧：1号箱（ZigBee）上位机与组网控制台 -->
+  <section class="host-column">
+    <div class="serial-bar">
+      <div class="serial-left">
+        <span class="serial-title">虚拟串口</span>
+        <select :value="chassis.comPort" :disabled="chassis.serialOpen" @change="unified.setComPort(($event.target as HTMLSelectElement).value)">
+          <option value="COM3">COM3 (USB-TTL / 485)</option>
+          <option value="COM4">COM4 (CC2530 UART0)</option>
+          <option value="COM5">COM5 (扩展端口)</option>
         </select>
-        <button type="button" class="btn-setup" @click="quickSetup">
-          一键配齐当前实验并组网
-        </button>
-        <button type="button" class="btn-factory-reset" @click="handleFactoryReset" title="清空状态恢复出厂默认">
-          ⟲ 恢复出厂
+        <select :value="chassis.hostBaud" :disabled="chassis.serialOpen" @change="unified.setHostBaud(Number(($event.target as HTMLSelectElement).value))">
+          <option :value="38400">38400 bps</option>
+          <option :value="57600">57600 bps (实板默认)</option>
+          <option :value="115200">115200 bps</option>
+        </select>
+        <button type="button" class="serial-toggle" :class="{ open: chassis.serialOpen }" @click="unified.setSerialOpen(!chassis.serialOpen)">
+          {{ chassis.serialOpen ? '已打开 · 断开' : '打开串口' }}
         </button>
       </div>
+      <span class="serial-mode-tag">CH{{ state.nodes.zbCoord.firmwareConfig.channel }} · {{ chassis.busMode }}</span>
     </div>
-
-    <div v-if="toast" class="toast-banner" :class="toast.level">
-      <span>{{ toast.message }}</span>
-      <button type="button" @click="toast = null">×</button>
-    </div>
-
-    <!-- 主工作台 -->
-    <div class="studio-grid">
-      <!-- 左侧：F-Table 实训台硬件底板与 ZigBee 节点抽屉 -->
-      <section class="bench-column">
-        <div class="ftable-chassis">
-          <div class="chassis-top-bar">
-            <div class="chassis-brand">
-              <div class="chassis-brand-title">无锡泛太 · SeaIOT-FTable-02（1号箱）</div>
-              <div class="chassis-brand-sub">2.4GHz IEEE 802.15.4 磁吸底座 · 自动串口/无线汇聚</div>
-            </div>
-
-            <div class="chassis-rails">
-              <span class="rail-chip" :class="{ lit: state.power }"><i></i>3.3V</span>
-              <span class="rail-chip" :class="{ lit: state.power }"><i></i>5V</span>
-              <span class="rail-chip" :class="{ lit: state.power }"><i></i>12V</span>
-            </div>
-
-            <div class="chassis-controls">
-              <button
-                type="button"
-                class="mode-knob-btn"
-                title="点击旋转切换 RS232 / RS485 通信模式"
-                @click="sim.setCommMode(state.commMode === 'rs232' ? 'rs485' : 'rs232')"
-              >
-                <span class="knob-dial" :class="{ manual: state.commMode === 'rs232' }">
-                  <span class="knob-pointer"></span>
-                </span>
-                <span class="knob-text">
-                  <strong>{{ state.commMode === 'rs485' ? 'AUTO (485)' : 'MANUAL (232)' }}</strong>
-                  <small>PAN 0x{{ (state.nodes.zbCoord.firmwareConfig.panId === 0xffff ? 0x0015 : state.nodes.zbCoord.firmwareConfig.panId).toString(16).toUpperCase().padStart(4, '0') }}</small>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                class="power-btn"
-                :class="{ on: state.power }"
-                @click="sim.setPower(!state.power)"
-              >
-                <span class="power-ring">⏻</span>
-                <span>{{ state.power ? '已通电' : '未上电' }}</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="slots-stage">
-            <div class="slot-zone small-zone">
-              <div class="zone-caption">
-                <span>ZigBee 节点槽位 (SL01T – SL06T)</span>
-                <small>{{ selectedModule ? `点按空槽安装【${ZB_MODULES[selectedModule].shortName}】` : '拖拽或点选模块吸附 (先断电)' }}</small>
-              </div>
-              <div class="small-grid">
-                <div
-                  v-for="slot in smallSlots"
-                  :key="slot.id"
-                  class="mag-slot small-slot"
-                  :class="{
-                    occupied: Boolean(state.slots[slot.id]),
-                    lit: Boolean(state.slots[slot.id] && state.nodes[state.slots[slot.id]!].joined),
-                    targeted: Boolean(selectedModule && !state.power && !state.slots[slot.id]),
-                  }"
-                  @dragover.prevent
-                  @drop.prevent="handleDrop($event, slot.id)"
-                  @click="handleSlotClick(slot.id)"
-                >
-                  <div class="slot-silk-bar">
-                    <span class="slot-id">{{ slot.id }}</span>
-                    <span class="pogo-badge" @mouseenter="hoveredPinout = slot.id" @mouseleave="hoveredPinout = null">10P顶针</span>
-                  </div>
-                  <i class="mag-post tl"></i><i class="mag-post tr"></i>
-                  <i class="mag-post bl"></i><i class="mag-post br"></i>
-
-                  <div v-if="hoveredPinout === slot.id && !state.slots[slot.id]" class="pinout-popover">
-                    <div class="pinout-title">图3-4 磁吸顶针</div>
-                    <div v-for="(row, i) in POGO_PINOUT" :key="i" class="pinout-row">
-                      <span>{{ row.left }}</span><b>○ ○</b><span>{{ row.right }}</span>
-                    </div>
-                  </div>
-
-                  <template v-if="state.slots[slot.id]">
-                    <div class="installed-board small-board">
-                      <div class="board-overlay-top">
-                        <span class="fw-pill" :class="{ blank: !state.nodes[state.slots[slot.id]!].flashed, custom: state.nodes[state.slots[slot.id]!].isCustomFirmware }">
-                          {{ state.nodes[state.slots[slot.id]!].firmwareConfig.role.slice(0, 5) }} · CH{{ state.nodes[state.slots[slot.id]!].firmwareConfig.channel }}
-                        </span>
-                        <span class="addr-pill">
-                          {{
-                            state.nodes[state.slots[slot.id]!].joined
-                              ? `0x${(state.nodes[state.slots[slot.id]!]?.shortAddr ?? 0).toString(16).toUpperCase().padStart(4, '0')}`
-                              : '离线'
-                          }}
-                        </span>
-                      </div>
-
-                      <div class="board-stage-center">
-                        <div class="board-canvas">
-                          <img
-                            :src="ZB_MODULES[state.slots[slot.id]!].image"
-                            :alt="ZB_MODULES[state.slots[slot.id]!].shortName"
-                            class="board-photo"
-                          />
-                          <span class="pcb-led pwr-led" :class="{ on: state.nodes[state.slots[slot.id]!].online }" style="left: 16%; top: 18%;"></span>
-                          <span class="pcb-led act-led" :class="{ on: state.nodes[state.slots[slot.id]!].joined || state.nodes[state.slots[slot.id]!].ledFlashUntil > Date.now() }" style="left: 24%; top: 18%;"></span>
-                          <span v-if="state.nodes[state.slots[slot.id]!].alarmOn" class="beep-wave" style="left: 84%; top: 20%;"></span>
-                          <div v-if="state.debuggerAttachedSlot === slot.id" class="jlink-ribbon-tag">
-                            <span>CC Debugger</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div class="board-overlay-actions" @click.stop>
-                        <button
-                          type="button"
-                          class="mini-btn"
-                          :class="{ active: state.debuggerAttachedSlot === slot.id }"
-                          @click="toggleDebugger(slot.id)"
-                        >{{ state.debuggerAttachedSlot === slot.id ? '断仿真器' : 'CC Debug' }}</button>
-                        <button
-                          type="button"
-                          class="mini-btn"
-                          @click="flashTargetId = state.slots[slot.id]!; activeTab = 'flasher'; flasherSubMode = 'compiler'"
-                        >烧录</button>
-                        <button
-                          type="button"
-                          class="mini-btn danger"
-                          :disabled="state.power"
-                          @click="handleAction(sim.detachModule(slot.id))"
-                        >拆</button>
-                      </div>
-                    </div>
-                  </template>
-                  <div v-else class="empty-slot-hint">
-                    <strong v-if="selectedModule">点击安装【{{ ZB_MODULES[selectedModule].shortName }}】</strong>
-                    <span v-else>空槽 · 拖入 ZigBee 节点</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="slot-zone large-zone">
-              <div class="zone-caption">
-                <span>大槽区 (SL07T – SL08T)</span>
-                <small>ZigBee 预留</small>
-              </div>
-              <div class="large-stack">
-                <div v-for="slot in largeSlots" :key="slot.id" class="mag-slot large-slot reserved-slot">
-                  <div class="slot-silk-bar">
-                    <span class="slot-id">{{ slot.id }}</span>
-                    <span class="slot-tag">20P 预留</span>
-                  </div>
-                  <i class="mag-post tl"></i><i class="mag-post tr"></i>
-                  <i class="mag-post bl"></i><i class="mag-post br"></i>
-                  <div class="empty-slot-hint large-empty reserved-hint">
-                    <span>大尺寸拓展槽位</span>
-                    <small>ZigBee 无线节点均使用<br />10P 小槽 SL01T–SL06T</small>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="chassis-footer">
-            <span>
-              <i class="dot" :class="state.serialOpen ? 'green' : 'off'"></i>
-              协调器串口：{{ state.serialOpen ? `${state.comPort} · ${state.hostBaud} bps` : '未开启' }}
-            </span>
-            <span>
-              <i class="dot" :class="state.debuggerAttachedSlot ? 'amber' : 'off'"></i>
-              SmartRF CC Debugger：{{ state.debuggerAttachedSlot ? `已接 ${state.debuggerAttachedSlot}` : '未接' }}
-            </span>
-          </div>
-        </div>
-
-        <!-- 下方硬件库与环境激励抽屉 -->
-        <div class="tray-card">
-          <div class="tray-tabs">
-            <button type="button" :class="{ active: drawerTab === 'modules' }" @click="drawerTab = 'modules'">
-              ZigBee 实验箱硬件节点（6 块）
-            </button>
-            <button type="button" :class="{ active: drawerTab === 'env' }" @click="drawerTab = 'env'">
-              现场传感激励调节（温湿度 / 光照 / 雨露）
-            </button>
-          </div>
-
-          <div v-if="drawerTab === 'modules'" class="module-drawer">
-            <div class="module-cards">
-              <button
-                v-for="id in nodeIds"
-                :key="id"
-                type="button"
-                class="module-item"
-                :class="{ selected: selectedModule === id, installed: Boolean(sim.getInstalledSlot(id)) }"
-                :draggable="!state.power"
-                @dragstart="($event) => { if (!state.power) $event.dataTransfer?.setData('text/plain', id) }"
-                @click="selectedModule = selectedModule === id ? null : id"
-              >
-                <img :src="ZB_MODULES[id].image" :alt="ZB_MODULES[id].shortName" class="module-thumb" />
-                <div class="module-meta">
-                  <strong>{{ ZB_MODULES[id].shortName }}</strong>
-                  <small>{{ ZB_MODULES[id].sensorsSummary }} · {{ sim.getInstalledSlot(id) ?? '未装配' }}</small>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          <div v-else class="env-slider-grid" style="padding-top: 6px;">
-            <div class="env-slider-card">
-              <div class="row-top"><span>环境温度 (SHT10)</span><b>{{ state.envTempC.toFixed(1) }} °C</b></div>
-              <input v-model.number="state.envTempC" type="range" min="10" max="50" step="0.2" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>空气湿度 (SHT10)</span><b>{{ state.envHumiPct.toFixed(1) }} %RH</b></div>
-              <input v-model.number="state.envHumiPct" type="range" min="20" max="95" step="0.5" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>环境光照 (TSL2581)</span><b>{{ state.envLux }} lux</b></div>
-              <input v-model.number="state.envLux" type="range" min="10" max="2000" step="10" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>雨露水汽 ('A')</span><b>{{ state.envRain ? '检测到雨滴' : '干燥' }}</b></div>
-              <button type="button" class="btn-outline" @click="state.envRain = !state.envRain">
-                切换为 {{ state.envRain ? '干燥状态' : '模拟下雨' }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 右侧：上位机与四标签实验室面板 -->
-      <section class="host-column">
-        <div class="serial-bar">
-          <div class="serial-left">
-            <span class="serial-title">虚拟串口</span>
-            <select v-model="state.comPort" :disabled="state.serialOpen">
-              <option value="COM4">COM4 (CC2530 UART0)</option>
-              <option value="COM3">COM3 (USB-TTL)</option>
-            </select>
-            <select v-model.number="state.hostBaud" :disabled="state.serialOpen">
-              <option :value="38400">38400 bps</option>
-              <option :value="57600">57600 bps (实板默认)</option>
-              <option :value="115200">115200 bps</option>
-            </select>
-            <button type="button" class="serial-toggle" :class="{ open: state.serialOpen }" @click="sim.openSerial(!state.serialOpen)">
-              {{ state.serialOpen ? '已打开 · 断开' : '打开串口' }}
-            </button>
-          </div>
-          <span class="serial-mode-tag">CH{{ state.nodes.zbCoord.firmwareConfig.channel }} · {{ state.commMode.toUpperCase() }}</span>
-        </div>
 
         <div class="right-tabs">
           <button type="button" :class="{ active: activeTab === 'host' }" @click="activeTab = 'host'">组网拓扑与控制台</button>
@@ -636,6 +308,31 @@ onBeforeUnmount(() => {
                 <button type="button" class="btn-outline" @click="handleAction(sim.runTransparentReportSensor('E'))">上报 'E' 温湿度 (+IEEE)</button>
                 <button type="button" class="btn-outline" @click="handleAction(sim.runTransparentReportSensor('C'))">上报 'C' 光照 (+IEEE)</button>
                 <button type="button" class="btn-outline" @click="handleAction(sim.runTransparentReportSensor('A'))">上报 'A' 雨露 (+IEEE)</button>
+              </div>
+            </div>
+
+            <!-- 跨箱协同：通过 ZigBee 协调器无线中继控制同台 2号箱执行/报警/探测板 -->
+            <div class="panel-card">
+              <div class="panel-header">
+                <h4>跨箱无线中继（1号箱协调器 C → 同台 2号箱外设）</h4>
+                <small>在左侧底座同时插入 2号箱模块即可无线调用</small>
+              </div>
+              <div class="flash-btn-row" style="flex-wrap: wrap;">
+                <button type="button" class="btn-outline" :disabled="!box2RelaySlotStatus.actuator" @click="handleAction(unified.wirelessRelayToSensorBoard('servo'))">
+                  无线舵机抬杆 90° {{ box2RelaySlotStatus.actuator ? `(${box2RelaySlotStatus.actuator})` : '(未装02:0B)' }}
+                </button>
+                <button type="button" class="btn-outline" :disabled="!box2RelaySlotStatus.actuator" @click="handleAction(unified.wirelessRelayToSensorBoard('stepper'))">
+                  无线步进 90°
+                </button>
+                <button type="button" class="btn-outline" :disabled="!box2RelaySlotStatus.io" @click="handleAction(unified.wirelessRelayToSensorBoard(unified.sensorSim.state.act.alarmOn ? 'alarm_off' : 'alarm_on'))">
+                  {{ unified.sensorSim.state.act.alarmOn ? '关闭2号箱声光报警' : '无线开启2号箱声光 (02:05)' }}
+                </button>
+                <button type="button" class="btn-outline" :disabled="!box2RelaySlotStatus.sw" @click="handleAction(unified.wirelessRelayToSensorBoard(unified.sensorSim.state.act.fanOn ? 'fan_off' : 'fan_on'))">
+                  {{ unified.sensorSim.state.act.fanOn ? '无线关2号箱风扇' : '无线开2号箱风扇 (02:04)' }}
+                </button>
+                <button type="button" class="btn-outline" :disabled="!box2RelaySlotStatus.detect" @click="handleAction(unified.wirelessRelayToSensorBoard('ultrasonic'))">
+                  无线采2号箱超声波 (02:02)
+                </button>
               </div>
             </div>
 
@@ -826,6 +523,4 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
-    </div>
-  </div>
 </template>

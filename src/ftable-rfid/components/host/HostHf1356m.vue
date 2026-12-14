@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { bytesToHex, hexToBytes, uint32ToBytes } from '../../core/protocol'
 import type { BenchSnapshot, FTableSimulator } from '../../core/simulator'
+import CrossBoxGateControls from '../../../ftable-shared/CrossBoxGateControls.vue'
 
 const props = defineProps<{
   sim: FTableSimulator
@@ -232,10 +233,20 @@ function cmdParkEnter() {
     return
   }
   const uid = q.data.uid
+  const gate = props.sim.triggerStepperGate(true, '2.7停车场入场')
+  if (!gate.ok) {
+    props.state.hfParkingBarrier = 'closed'
+    applyRes({ ok: false, message: `扣卡校验通过，但无法抬杆：${gate.message}` })
+    return
+  }
   props.state.hfParkingActive[uid] = { plate: plateInput.value.trim() || '京A·00001', enterAt: Date.now() }
   props.state.hfParkingBarrier = 'open'
-  props.sim.triggerStepperGate(true)
-  applyRes({ ok: true, message: `车辆 ${plateInput.value} [UID ${uid}] 入场成功，开始计费，道闸已抬起！` })
+  const balYuan = typeof q.data?.balanceFen === 'number' ? Math.floor(q.data.balanceFen / 100) : 0
+  props.sim.syncDisplayFeedback({
+    digits: [Math.min(9, Math.floor(balYuan / 10)), balYuan % 10],
+    oledText: `IN ${plateInput.value.slice(-5) || 'OK'}`,
+  })
+  applyRes({ ok: true, message: `车辆 ${plateInput.value} [UID ${uid}] 入场成功，${gate.message}` })
 }
 function cmdParkExit() {
   const q = props.sim.sendCommand('hf1356m', 0x0c, 0xcd, [0x00])
@@ -253,14 +264,26 @@ function cmdParkExit() {
   const elapsedMin = Math.max(1, Math.ceil((Date.now() - sess.enterAt) / 10000)) // 演示加速：10秒计1分钟
   const feeFen = elapsedMin * rate * 100
   const payRes = props.sim.sendCommand('hf1356m', 0x0c, 0xd1, uint32ToBytes(feeFen))
-  applyRes(payRes)
-  if (payRes.ok && typeof payRes.data?.balanceFen === 'number') {
-    delete props.state.hfParkingActive[uid]
-    props.state.hfParkingBarrier = 'open'
-    props.state.hfLastFeeYuan = feeFen / 100
-    walletBalanceYuan.value = (payRes.data.balanceFen / 100).toFixed(2)
-    props.sim.triggerStepperGate(true)
+  if (!payRes.ok || typeof payRes.data?.balanceFen !== 'number') {
+    applyRes(payRes)
+    return
   }
+  delete props.state.hfParkingActive[uid]
+  props.state.hfLastFeeYuan = feeFen / 100
+  walletBalanceYuan.value = (payRes.data.balanceFen / 100).toFixed(2)
+  const gate = props.sim.triggerStepperGate(true, '2.7停车场出场')
+  props.state.hfParkingBarrier = gate.ok ? 'open' : 'closed'
+  const remYuan = Math.floor(payRes.data.balanceFen / 100)
+  props.sim.syncDisplayFeedback({
+    digits: [Math.min(9, Math.floor(remYuan / 10)), remYuan % 10],
+    oledText: `FEE Y${(feeFen / 100).toFixed(0)} OK`,
+  })
+  applyRes({
+    ok: gate.ok,
+    message: gate.ok
+      ? `扣费 ¥${(feeFen / 100).toFixed(2)}（余额 ¥${walletBalanceYuan.value}），${gate.message}`
+      : `扣费成功（余额 ¥${walletBalanceYuan.value}），但抬杆失败：${gate.message}`,
+  })
 }
 </script>
 
@@ -390,7 +413,8 @@ function cmdParkExit() {
 
     <!-- 2.7 高频 14443A 智慧停车收费综合应用 -->
     <div v-else-if="expId === 'hf-7'" class="panel-card scenario-card">
-      <h4>实验 2.7 · 14443A M1 卡智慧停车收费系统</h4>
+      <h4>实验 2.7 · 14443A M1 卡智慧停车收费系统（跨箱调用 2号箱执行器 / 显示扩展）</h4>
+      <CrossBoxGateControls :sim="sim" :state="state" :show-parking-extras="true" />
       <div class="scenario-stage barrier-stage" :class="state.hfParkingBarrier">
         <div class="barrier-scene">
           <div class="barrier-post">

@@ -1,40 +1,33 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import '../ftable-rfid/style.css'
-import '../ftable-shared/shared-extra.css'
-import {
-  POGO_PINOUT,
-  SLOTS,
-  type SlotId,
-  type SourceJumpRequest,
-} from '../ftable-shared/platform'
+import type { SourceJumpRequest } from '../ftable-shared/platform'
+import type { UnifiedBenchController } from '../ftable-shared/unifiedBench'
 import SharedSourceChallenge from '../ftable-shared/SharedSourceChallenge.vue'
 import SharedSourceExplorer from '../ftable-shared/SharedSourceExplorer.vue'
 import {
-  SENSOR_CHAPTERS,
   SENSOR_EXPERIMENTS,
   SENSOR_MODULES,
   type SensorChapterId,
   type SensorModId,
 } from './core/catalog'
-import { clearSensorSnapshot, loadSensorSnapshot, saveSensorSnapshot } from './core/persistence'
-import { annotateSensorFrame, bytesToHex, parseFrame } from './core/protocol'
-import { createSensorSimulator } from './core/simulator'
+import { annotateSensorFrame, parseFrame } from './core/protocol'
 import { SENSOR_SOURCE_MAP } from './core/sourceCatalog'
 import { SENSOR_SOURCE_CHALLENGES } from './core/sourceChallenges'
 
-const sim = createSensorSimulator(loadSensorSnapshot() ?? undefined)
-const state = sim.state
+const props = defineProps<{
+  unified: UnifiedBenchController
+}>()
 
-const activeChapter = ref<SensorChapterId>(
+const sim = props.unified.sensorSim
+const state = sim.state
+const chassis = props.unified.chassis
+
+const activeChapter = computed<SensorChapterId>(() =>
   SENSOR_EXPERIMENTS.find((e) => e.id === state.activeExperimentId)?.chapter ?? 'cc2530',
 )
 const activeTab = ref<'host' | 'protocol' | 'flasher' | 'guide'>('host')
 const flasherSubMode = ref<'compiler' | 'real' | 'challenge'>('compiler')
-const drawerTab = ref<'modules' | 'stimulus'>('modules')
-const selectedModule = ref<SensorModId | null>(null)
 const flashTargetId = ref<SensorModId>('cc2530Sensor1')
-const hoveredPinout = ref<SlotId | null>(null)
 const selectedPacketHex = ref('')
 const customHexInput = ref('FE 1F 0A 12 00 00 00 00 00 00 02 01 04 01 01 00 3A FF')
 
@@ -45,8 +38,7 @@ const codeDrafts = reactive<Record<SensorModId, string>>(
 const compileLogs = ref<string[]>(['等待通过 IAR / Keil 虚拟编译器编译并下载固件...'])
 const compiling = ref(false)
 const sourceJumpReq = ref<SourceJumpRequest | null>(null)
-const toast = ref<{ level: 'ok' | 'warn' | 'error' | 'info'; message: string } | null>(null)
-let toastTimer: ReturnType<typeof setTimeout> | null = null
+const scopeOverrideMode = ref<'auto' | 'pwm' | 'sensor'>('auto')
 
 // 执行器控制台局部输入状态
 const stepperDir = ref<1 | 2>(1)
@@ -57,13 +49,6 @@ const nixieD2 = ref(state.act.nixieDigits[1])
 const oledInput = ref(state.act.oledText)
 const dotRows = reactive<number[]>([...state.act.dotMatrixRows])
 
-const smallSlots = computed(() => SLOTS.filter((s) => s.size === 'small'))
-const largeSlots = computed(() => SLOTS.filter((s) => s.size === 'large'))
-const smallModules = computed(() => modIds.value.filter((id) => SENSOR_MODULES[id].slotSize === 'small'))
-const largeModules = computed(() => modIds.value.filter((id) => SENSOR_MODULES[id].slotSize === 'large'))
-const chapterExperiments = computed(() =>
-  SENSOR_EXPERIMENTS.filter((e) => e.chapter === activeChapter.value),
-)
 const activeExp = computed(
   () => SENSOR_EXPERIMENTS.find((e) => e.id === state.activeExperimentId) ?? SENSOR_EXPERIMENTS[0],
 )
@@ -72,6 +57,35 @@ const activeSourceBundleKey = computed(() => {
   const m = SENSOR_MODULES[flashTargetId.value]
   return m?.sourceBundleKey ?? ''
 })
+
+const showPwmTrace = computed(() => {
+  if (scopeOverrideMode.value === 'pwm') return true
+  if (scopeOverrideMode.value === 'sensor') return false
+  return activeExp.value.primarySensorKey === 'servo'
+})
+
+watch(
+  () => chassis.pendingFlasherTarget,
+  (req) => {
+    if (!req || req.course !== 'sensor') return
+    if (req.targetId in SENSOR_MODULES) flashTargetId.value = req.targetId as SensorModId
+    activeTab.value = 'flasher'
+    flasherSubMode.value = req.mode === 'real' ? 'real' : req.mode === 'challenge' ? 'challenge' : 'compiler'
+    chassis.pendingFlasherTarget = null
+  },
+  { immediate: true },
+)
+
+// 当切换实验时刷新默认固件编辑目标（若尚未处于烧录面板指定目标）
+watch(
+  () => state.activeExperimentId,
+  (expId) => {
+    const exp = SENSOR_EXPERIMENTS.find((e) => e.id === expId)
+    if (exp && exp.requiredModules.length > 0 && activeTab.value !== 'flasher') {
+      flashTargetId.value = exp.requiredModules[0]
+    }
+  },
+)
 
 // 实时 SVG 波形示波器数据点
 const scopePoints = computed(() => {
@@ -107,65 +121,12 @@ const decodedHexInfo = computed(() => {
 })
 
 function notify(level: 'ok' | 'warn' | 'error' | 'info', message: string) {
-  toast.value = { level, message }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => {
-    toast.value = null
-  }, 4200)
+  props.unified.emitToast(level, message)
 }
 
 function handleResult(res: { ok: boolean; message: string; hex?: string }) {
   notify(res.ok ? 'ok' : 'warn', res.message)
   if (res.hex) selectedPacketHex.value = res.hex
-}
-
-function switchChapter(ch: SensorChapterId) {
-  activeChapter.value = ch
-  const first = SENSOR_EXPERIMENTS.find((e) => e.chapter === ch)
-  if (first) selectExperiment(first.id)
-}
-
-function selectExperiment(expId: string) {
-  state.activeExperimentId = expId
-  const exp = SENSOR_EXPERIMENTS.find((e) => e.id === expId)
-  if (exp) {
-    activeChapter.value = exp.chapter
-    if (exp.requiredModules.length > 0) flashTargetId.value = exp.requiredModules[0]
-  }
-}
-
-function quickSetup() {
-  sim.setupExperimentQuick(activeExp.value.id)
-  if (activeExp.value.requiredModules.length > 0) {
-    flashTargetId.value = activeExp.value.requiredModules[0]
-  }
-  notify('ok', `已一键配齐【${activeExp.value.code} ${activeExp.value.title}】`)
-}
-
-function handleSlotClick(slotId: SlotId) {
-  if (selectedModule.value) {
-    const res = sim.installModule(selectedModule.value, slotId)
-    notify(res.ok ? 'ok' : 'warn', res.message)
-    if (res.ok) {
-      flashTargetId.value = selectedModule.value
-      selectedModule.value = null
-    }
-    return
-  }
-  const inst = state.slots[slotId]
-  if (inst) flashTargetId.value = inst
-}
-
-function handleDrop(ev: DragEvent, slotId: SlotId) {
-  const id = ev.dataTransfer?.getData('text/plain') as SensorModId | undefined
-  if (!id || !(id in SENSOR_MODULES)) return
-  const res = sim.installModule(id, slotId)
-  notify(res.ok ? 'ok' : 'warn', res.message)
-  if (res.ok) flashTargetId.value = id
-}
-
-function toggleDebugger(slotId: SlotId) {
-  sim.attachDebugger(state.debuggerAttachedSlot === slotId ? null : slotId)
 }
 
 function compileAndFlash() {
@@ -232,435 +193,34 @@ function triggerPrimaryExperimentAction() {
   }
 }
 
-function handleFactoryReset() {
-  clearSensorSnapshot()
-  sim.resetToFactory()
-  for (const id of modIds.value) codeDrafts[id] = SENSOR_MODULES[id].defaultFirmwareCode
-  notify('ok', '2号实验箱已恢复出厂初始状态。')
-}
-
-// 闭环巡检响应式触发（温度改变自动驱动风扇 / 距离改变自动触发倒车雷达）
-watch(
-  () => state.env.tempC,
-  () => {
-    if (state.thermostatAutoEnabled && state.power && state.serialOpen) {
-      sim.evaluateThermostatLoop()
-    }
-  },
-)
-
-watch(
-  () => state.env.ultrasonicCm,
-  () => {
-    if (state.radarAutoEnabled && state.power && state.serialOpen) {
-      sim.evaluateRadarLoop()
-    }
-  },
-)
-
-let saveTimer: ReturnType<typeof setTimeout> | null = null
-watch(
-  state,
-  () => {
-    if (saveTimer) clearTimeout(saveTimer)
-    saveTimer = setTimeout(() => saveSensorSnapshot(state), 350)
-  },
-  { deep: true },
-)
-
 onBeforeUnmount(() => {
-  if (saveTimer) clearTimeout(saveTimer)
-  if (toastTimer) clearTimeout(toastTimer)
+  // unified bench cleans up persistence
 })
 </script>
 
 <template>
-  <div class="ftable-rfid-root">
-    <!-- 顶部栏 -->
-    <div class="studio-topbar">
-      <div class="topbar-brand">
-        <span class="brand-badge">SeaIOT-FTable-02 · 2号箱</span>
-        <div class="brand-text">
-          <strong>传感器原理与应用仿真实验室 (CC2530 + STM32 + 执行器)</strong>
-          <small>大/小槽尺寸防呆 · IAR/Keil 双编译器 · 泛太 CRC8 · 实时示波器与场景闭环</small>
-        </div>
-      </div>
-
-      <nav class="chapter-pills" aria-label="课程章节选择">
-        <button
-          v-for="ch in SENSOR_CHAPTERS"
-          :key="ch.id"
-          type="button"
-          :class="{ active: activeChapter === ch.id }"
-          @click="switchChapter(ch.id)"
-        >
-          {{ ch.label }}
-        </button>
-      </nav>
-
-      <div class="exp-bar">
-        <select :value="activeExp.id" class="exp-select" @change="selectExperiment(($event.target as HTMLSelectElement).value)">
-          <option v-for="e in chapterExperiments" :key="e.id" :value="e.id">
-            {{ e.code }} · {{ e.title }}
-          </option>
+  <!-- 右侧：2号箱（传感器与执行器）控制台与四标签实验室面板 -->
+  <section class="host-column">
+    <div class="serial-bar">
+      <div class="serial-left">
+        <span class="serial-title">虚拟串口</span>
+        <select :value="chassis.comPort" :disabled="chassis.serialOpen" @change="unified.setComPort(($event.target as HTMLSelectElement).value)">
+          <option value="COM3">COM3 (RS485 / RS232)</option>
+          <option value="COM4">COM4 (USB-TTL)</option>
+          <option value="COM5">COM5 (扩展串口)</option>
         </select>
-        <button type="button" class="btn-setup" @click="quickSetup">
-          一键配齐当前实验模块
-        </button>
-        <button type="button" class="btn-factory-reset" @click="handleFactoryReset" title="清空状态恢复出厂默认">
-          ⟲ 恢复出厂
+        <select :value="chassis.hostBaud" :disabled="chassis.serialOpen" @change="unified.setHostBaud(Number(($event.target as HTMLSelectElement).value))">
+          <option :value="9600">9600 bps</option>
+          <option :value="38400">38400 bps</option>
+          <option :value="57600">57600 bps (实板默认)</option>
+          <option :value="115200">115200 bps</option>
+        </select>
+        <button type="button" class="serial-toggle" :class="{ open: chassis.serialOpen }" @click="unified.setSerialOpen(!chassis.serialOpen)">
+          {{ chassis.serialOpen ? '已打开 · 断开' : '打开串口' }}
         </button>
       </div>
+      <span class="serial-mode-tag">{{ chassis.busMode === 'RS485' ? 'RS485 多机' : 'RS232 点对点' }}</span>
     </div>
-
-    <div v-if="toast" class="toast-banner" :class="toast.level">
-      <span>{{ toast.message }}</span>
-      <button type="button" @click="toast = null">×</button>
-    </div>
-
-    <!-- 主工作台 -->
-    <div class="studio-grid">
-      <!-- 左侧：硬件底座 (小槽 1-6 + 大槽 7-8 激活) & 模块/激励抽屉 -->
-      <section class="bench-column">
-        <div class="ftable-chassis">
-          <div class="chassis-top-bar">
-            <div class="chassis-brand">
-              <div class="chassis-brand-title">无锡泛太 · SeaIOT-FTable-02（2号箱）</div>
-              <div class="chassis-brand-sub">左侧小槽 10P · 右侧大槽 20P (环境大板专用)</div>
-            </div>
-
-            <div class="chassis-rails">
-              <span class="rail-chip" :class="{ lit: state.power }"><i></i>3.3V</span>
-              <span class="rail-chip" :class="{ lit: state.power }"><i></i>5V</span>
-              <span class="rail-chip" :class="{ lit: state.power }"><i></i>12V</span>
-            </div>
-
-            <div class="chassis-controls">
-              <button
-                type="button"
-                class="mode-knob-btn"
-                title="点击旋转切换 AUTO RS485 / MANUAL RS232"
-                @click="sim.setBusMode(state.busMode === 'rs485' ? 'rs232' : 'rs485')"
-              >
-                <span class="knob-dial" :class="{ manual: state.busMode === 'rs232' }">
-                  <span class="knob-pointer"></span>
-                </span>
-                <span class="knob-text">
-                  <strong>{{ state.busMode === 'rs485' ? 'AUTO (485)' : 'MANUAL (232)' }}</strong>
-                  <small>{{ state.busMode === 'rs485' ? '0x1F 总线寻址' : '0x1E 直连点对点' }}</small>
-                </span>
-              </button>
-
-              <button type="button" class="power-btn" :class="{ on: state.power }" @click="sim.setPower(!state.power)">
-                <span class="power-ring">⏻</span>
-                <span>{{ state.power ? '已通电' : '未上电' }}</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="slots-stage">
-            <!-- 左侧 6 个小槽 -->
-            <div class="slot-zone small-zone">
-              <div class="zone-caption">
-                <span>10P 小模块槽位 (SL01T – SL06T)</span>
-                <small>{{ selectedModule && SENSOR_MODULES[selectedModule].slotSize === 'small' ? `点击安装【${SENSOR_MODULES[selectedModule].shortName}】` : '支持 CC2530 / STM32 小板' }}</small>
-              </div>
-              <div class="small-grid">
-                <div
-                  v-for="slot in smallSlots"
-                  :key="slot.id"
-                  class="mag-slot small-slot"
-                  :class="{
-                    occupied: Boolean(state.slots[slot.id]),
-                    lit: Boolean(state.slots[slot.id] && state.power),
-                    targeted: Boolean(selectedModule && SENSOR_MODULES[selectedModule].slotSize === 'small' && !state.power && !state.slots[slot.id]),
-                    'wrong-drop': Boolean(selectedModule && SENSOR_MODULES[selectedModule].slotSize === 'large' && !state.power),
-                  }"
-                  @dragover.prevent
-                  @drop.prevent="handleDrop($event, slot.id)"
-                  @click="handleSlotClick(slot.id)"
-                >
-                  <div class="slot-silk-bar">
-                    <span class="slot-id">{{ slot.id }}</span>
-                    <span class="pogo-badge" @mouseenter="hoveredPinout = slot.id" @mouseleave="hoveredPinout = null">10P顶针</span>
-                  </div>
-                  <i class="mag-post tl"></i><i class="mag-post tr"></i>
-                  <i class="mag-post bl"></i><i class="mag-post br"></i>
-
-                  <div v-if="hoveredPinout === slot.id && !state.slots[slot.id]" class="pinout-popover">
-                    <div class="pinout-title">图3-4 磁吸顶针</div>
-                    <div v-for="(row, i) in POGO_PINOUT" :key="i" class="pinout-row">
-                      <span>{{ row.left }}</span><b>○ ○</b><span>{{ row.right }}</span>
-                    </div>
-                  </div>
-
-                  <template v-if="state.slots[slot.id]">
-                    <div class="installed-board small-board">
-                      <div class="board-overlay-top">
-                        <span class="fw-pill" :class="{ blank: !state.modules[state.slots[slot.id]!].flashed, custom: state.modules[state.slots[slot.id]!].isCustomFirmware }">
-                          {{ state.modules[state.slots[slot.id]!].firmwareVersion }}
-                        </span>
-                        <span v-if="state.slots[slot.id] === 'stm32Switch' && state.act.fanOn" class="fw-pill" style="background: #047857; color: #fff;">风扇运转中</span>
-                        <span class="addr-pill">
-                          {{ bytesToHex(state.modules[state.slots[slot.id]!].firmwareConfig.rs485Addr.slice(2), ':') }}
-                        </span>
-                      </div>
-
-                      <div class="board-stage-center">
-                        <div class="board-canvas" :class="{ full: !SENSOR_MODULES[state.slots[slot.id]!].image }">
-                          <img
-                            v-if="SENSOR_MODULES[state.slots[slot.id]!].image"
-                            :src="SENSOR_MODULES[state.slots[slot.id]!].image!"
-                            :alt="SENSOR_MODULES[state.slots[slot.id]!].shortName"
-                            class="board-photo"
-                          />
-                          <div v-else class="proto-ext-pcb">
-                            <strong>{{ SENSOR_MODULES[state.slots[slot.id]!].shortName }}</strong>
-                            <span>数码管: {{ state.act.nixieDigits[0] }}{{ state.act.nixieDigits[1] }} | OLED: {{ state.act.oledText }}</span>
-                            <span>{{ state.env.currentMa }}mA · {{ state.env.voltageV.toFixed(1) }}V</span>
-                          </div>
-                          <span class="pcb-led pwr-led" :class="{ on: state.power && state.modules[state.slots[slot.id]!].flashed }" style="left: 14%; top: 18%;"></span>
-                          <span class="pcb-led act-led" :class="{ on: state.power && Date.now() - state.modules[state.slots[slot.id]!].lastTxAt < 900 }" style="left: 22%; top: 18%;"></span>
-                          <span v-if="state.slots[slot.id] === 'stm32Io' && state.act.alarmOn" class="beep-wave" style="left: 84%; top: 20%;"></span>
-                          <div v-if="state.debuggerAttachedSlot === slot.id" class="jlink-ribbon-tag">
-                            <span>{{ SENSOR_MODULES[state.slots[slot.id]!].debuggerName }}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div class="board-overlay-actions" @click.stop>
-                        <button
-                          v-if="!SENSOR_MODULES[state.slots[slot.id]!].isProtocolOnly"
-                          type="button"
-                          class="mini-btn"
-                          :class="{ active: state.debuggerAttachedSlot === slot.id }"
-                          @click="toggleDebugger(slot.id)"
-                        >{{ state.debuggerAttachedSlot === slot.id ? '断调试线' : '接调试线' }}</button>
-                        <button
-                          type="button"
-                          class="mini-btn"
-                          @click="flashTargetId = state.slots[slot.id]!; activeTab = 'flasher'; flasherSubMode = 'compiler'"
-                        >源码</button>
-                        <button
-                          type="button"
-                          class="mini-btn danger"
-                          :disabled="state.power"
-                          @click="handleResult(sim.detachModule(slot.id))"
-                        >拆</button>
-                      </div>
-                    </div>
-                  </template>
-                  <div v-else class="empty-slot-hint">
-                    <strong v-if="selectedModule && SENSOR_MODULES[selectedModule].slotSize === 'small'">
-                      点击吸附【{{ SENSOR_MODULES[selectedModule].shortName }}】
-                    </strong>
-                    <span v-else>10P 小槽 · 拖入模块</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- 右侧 2 个 20P 大槽（环境传感器母板专用！） -->
-            <div class="slot-zone large-zone">
-              <div class="zone-caption">
-                <span>20P 大槽区 (SL07T – SL08T)</span>
-                <small>环境类大板专用</small>
-              </div>
-              <div class="large-stack">
-                <div
-                  v-for="slot in largeSlots"
-                  :key="slot.id"
-                  class="mag-slot large-slot"
-                  :class="{
-                    occupied: Boolean(state.slots[slot.id]),
-                    targeted: Boolean(selectedModule && SENSOR_MODULES[selectedModule].slotSize === 'large' && !state.power && !state.slots[slot.id]),
-                    'wrong-drop': Boolean(selectedModule && SENSOR_MODULES[selectedModule].slotSize === 'small' && !state.power),
-                  }"
-                  @dragover.prevent
-                  @drop.prevent="handleDrop($event, slot.id)"
-                  @click="handleSlotClick(slot.id)"
-                >
-                  <div class="slot-silk-bar">
-                    <span class="slot-id">{{ slot.id }}</span>
-                    <span class="slot-tag">LARGE · 20P</span>
-                  </div>
-                  <i class="mag-post tl"></i><i class="mag-post tr"></i>
-                  <i class="mag-post bl"></i><i class="mag-post br"></i>
-
-                  <template v-if="state.slots[slot.id]">
-                    <div class="installed-board large-board">
-                      <div class="board-overlay-top">
-                        <span class="fw-pill" :class="{ blank: !state.modules[state.slots[slot.id]!].flashed }">
-                          {{ SENSOR_MODULES[state.slots[slot.id]!].shortName }}
-                        </span>
-                        <span class="addr-pill">02:01 · {{ state.power ? `${state.env.tempC.toFixed(1)}°C` : '断电' }}</span>
-                      </div>
-                      <div class="board-stage-center">
-                        <div class="board-canvas">
-                          <img :src="SENSOR_MODULES[state.slots[slot.id]!].image!" :alt="SENSOR_MODULES[state.slots[slot.id]!].shortName" class="board-photo" />
-                          <span class="pcb-led pwr-led" :class="{ on: state.power }" style="left: 12%; top: 18%;"></span>
-                          <div v-if="state.debuggerAttachedSlot === slot.id" class="jlink-ribbon-tag"><span>J-Link 20P</span></div>
-                        </div>
-                      </div>
-                      <div class="board-overlay-actions" @click.stop>
-                        <button type="button" class="mini-btn" :class="{ active: state.debuggerAttachedSlot === slot.id }" @click="toggleDebugger(slot.id)">
-                          {{ state.debuggerAttachedSlot === slot.id ? '断 J-Link' : 'J-Link' }}
-                        </button>
-                        <button type="button" class="mini-btn" @click="flashTargetId = state.slots[slot.id]!; activeTab = 'flasher'; flasherSubMode = 'compiler'">源码</button>
-                        <button type="button" class="mini-btn danger" :disabled="state.power" @click="handleResult(sim.detachModule(slot.id))">拆</button>
-                      </div>
-                    </div>
-                  </template>
-                  <div v-else class="empty-slot-hint large-empty">
-                    <strong v-if="selectedModule && SENSOR_MODULES[selectedModule].slotSize === 'large'">
-                      点击吸附【{{ SENSOR_MODULES[selectedModule].shortName }}】
-                    </strong>
-                    <span v-else>20P 大模块槽位<br /><small>请安装【环境类大板】</small></span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="chassis-footer">
-            <span>
-              <i class="dot" :class="state.serialOpen ? 'green' : 'off'"></i>
-              总线通信：{{ state.serialOpen ? `${state.comPort} · ${state.hostBaud} bps` : '未打开' }}
-            </span>
-            <span>
-              <i class="dot" :class="state.debuggerAttachedSlot ? 'amber' : 'off'"></i>
-              调试仿真线：{{ state.debuggerAttachedSlot ? `已接 ${state.debuggerAttachedSlot}` : '未连接' }}
-            </span>
-          </div>
-        </div>
-
-        <!-- 下方硬件库与物理激励调节抽屉 -->
-        <div class="tray-card">
-          <div class="tray-tabs">
-            <button type="button" :class="{ active: drawerTab === 'modules' }" @click="drawerTab = 'modules'">
-              2号箱硬件模块库（11 块）
-            </button>
-            <button type="button" :class="{ active: drawerTab === 'stimulus' }" @click="drawerTab = 'stimulus'">
-              物理环境激励 & 被测对象参数调节
-            </button>
-          </div>
-
-          <div v-if="drawerTab === 'modules'" class="module-drawer">
-            <div class="module-group">
-              <div class="group-title">20P 大槽模块（1 块 · 仅限右侧 SL07T / SL08T）</div>
-              <div class="module-cards small-cards">
-                <button
-                  v-for="id in largeModules"
-                  :key="id"
-                  type="button"
-                  class="module-item"
-                  :class="{ selected: selectedModule === id, installed: Boolean(sim.getInstalledSlot(id)) }"
-                  :draggable="!state.power"
-                  @dragstart="($event) => { if (!state.power) $event.dataTransfer?.setData('text/plain', id) }"
-                  @click="selectedModule = selectedModule === id ? null : id"
-                >
-                  <img :src="SENSOR_MODULES[id].image!" :alt="SENSOR_MODULES[id].shortName" class="module-thumb" />
-                  <div class="module-meta">
-                    <strong>{{ SENSOR_MODULES[id].shortName }} (大槽专用)</strong>
-                    <small>02:01 · {{ sim.getInstalledSlot(id) ?? '未装配' }}</small>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <div class="module-group">
-              <div class="group-title">10P 小槽模块（10 块 · 装入 SL01T – SL06T）</div>
-              <div class="module-cards">
-                <button
-                  v-for="id in smallModules"
-                  :key="id"
-                  type="button"
-                  class="module-item"
-                  :class="{ selected: selectedModule === id, installed: Boolean(sim.getInstalledSlot(id)) }"
-                  :draggable="!state.power"
-                  @dragstart="($event) => { if (!state.power) $event.dataTransfer?.setData('text/plain', id) }"
-                  @click="selectedModule = selectedModule === id ? null : id"
-                >
-                  <img v-if="SENSOR_MODULES[id].image" :src="SENSOR_MODULES[id].image!" :alt="SENSOR_MODULES[id].shortName" class="module-thumb" />
-                  <div v-else class="module-thumb proto-ext-pcb" style="height: 44px;">协议拓展</div>
-                  <div class="module-meta">
-                    <strong>{{ SENSOR_MODULES[id].shortName }}</strong>
-                    <small>{{ bytesToHex(SENSOR_MODULES[id].defaultAddr.slice(2), ':') }} · {{ sim.getInstalledSlot(id) ?? '未装配' }}</small>
-                  </div>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div v-else class="env-slider-grid" style="padding-top: 6px;">
-            <div class="env-slider-card">
-              <div class="row-top"><span>环境温度 (SHT10)</span><b>{{ state.env.tempC.toFixed(1) }} °C</b></div>
-              <input v-model.number="state.env.tempC" type="range" min="10" max="55" step="0.2" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>空气湿度 (SHT10)</span><b>{{ state.env.humiPct.toFixed(1) }} %RH</b></div>
-              <input v-model.number="state.env.humiPct" type="range" min="15" max="95" step="0.5" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>PM2.5 粉尘</span><b>{{ state.env.pm25 }} ug/m³</b></div>
-              <input v-model.number="state.env.pm25" type="range" min="5" max="350" step="5" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>超声波测距 (HC-SR04)</span><b>{{ state.env.ultrasonicCm }} cm</b></div>
-              <input v-model.number="state.env.ultrasonicCm" type="range" min="3" max="200" step="1" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>称重负载 (HX712)</span><b>{{ state.env.weightGrams }} g</b></div>
-              <input v-model.number="state.env.weightGrams" type="range" min="0" max="1500" step="10" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>MIC 声压电压</span><b>{{ state.env.soundMv }} mV</b></div>
-              <input v-model.number="state.env.soundMv" type="range" min="200" max="3000" step="20" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>霍尔磁场 / 光照</span><b>{{ state.env.hallFlux }}mT / {{ state.env.lux }}lx</b></div>
-              <input v-model.number="state.env.hallFlux" type="range" min="-100" max="100" step="2" />
-            </div>
-            <div class="env-slider-card">
-              <div class="row-top"><span>电流 / 电压 (扩展)</span><b>{{ state.env.currentMa }}mA / {{ state.env.voltageV.toFixed(1) }}V</b></div>
-              <input v-model.number="state.env.voltageV" type="range" min="8.5" max="13.5" step="0.1" />
-            </div>
-            <div class="env-slider-card" style="grid-column: span 2;">
-              <div class="row-top"><span>开关量微动激励</span><small>点击切换触发态</small></div>
-              <div class="flash-btn-row" style="flex-wrap: wrap;">
-                <button type="button" class="mini-tool-btn" :class="{ active: state.env.vibration }" @click="state.env.vibration = !state.env.vibration">震动: {{ state.env.vibration ? '触发' : '静' }}</button>
-                <button type="button" class="mini-tool-btn" :class="{ active: state.env.mq135Alert }" @click="state.env.mq135Alert = !state.env.mq135Alert">MQ135: {{ state.env.mq135Alert ? '超标' : '良' }}</button>
-                <button type="button" class="mini-tool-btn" :class="{ active: state.env.reedClosed }" @click="state.env.reedClosed = !state.env.reedClosed">干簧管: {{ state.env.reedClosed ? '吸合' : '开' }}</button>
-                <button type="button" class="mini-tool-btn" :class="{ active: state.env.irReflectBlocked }" @click="state.env.irReflectBlocked = !state.env.irReflectBlocked">红外反射: {{ state.env.irReflectBlocked ? '遮挡' : '无' }}</button>
-                <button type="button" class="mini-tool-btn" :class="{ active: state.env.irBeamBlocked }" @click="state.env.irBeamBlocked = !state.env.irBeamBlocked">红外对射: {{ state.env.irBeamBlocked ? '阻断' : '通' }}</button>
-                <button type="button" class="mini-tool-btn" :class="{ active: state.env.pirDetected }" @click="state.env.pirDetected = !state.env.pirDetected">PIR人体: {{ state.env.pirDetected ? '有人' : '无' }}</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 右侧：上位机与四标签实验室面板 -->
-      <section class="host-column">
-        <div class="serial-bar">
-          <div class="serial-left">
-            <span class="serial-title">虚拟串口</span>
-            <select v-model="state.comPort" :disabled="state.serialOpen">
-              <option value="COM3">COM3 (RS485 / RS232)</option>
-              <option value="COM5">COM5 (USB-TTL)</option>
-            </select>
-            <select v-model.number="state.hostBaud" :disabled="state.serialOpen">
-              <option :value="9600">9600 bps</option>
-              <option :value="38400">38400 bps</option>
-              <option :value="57600">57600 bps (实板默认)</option>
-              <option :value="115200">115200 bps</option>
-            </select>
-            <button type="button" class="serial-toggle" :class="{ open: state.serialOpen }" @click="sim.openSerial(!state.serialOpen)">
-              {{ state.serialOpen ? '已打开 · 断开' : '打开串口' }}
-            </button>
-          </div>
-          <span class="serial-mode-tag">{{ state.busMode === 'rs485' ? 'RS485 多机' : 'RS232 点对点' }}</span>
-        </div>
 
         <div class="right-tabs">
           <button type="button" :class="{ active: activeTab === 'host' }" @click="activeTab = 'host'">控制台与实时波形</button>
@@ -871,16 +431,20 @@ onBeforeUnmount(() => {
             <!-- 实时示波器 / PWM 脉宽图 -->
             <div class="scope-card">
               <div class="scope-head">
-                <strong>{{ activeExp.primarySensorKey === 'servo' ? 'PWM 20ms 方波实时占空比' : '传感器采样实时波形示波器' }}</strong>
-                <span v-if="activeExp.primarySensorKey === 'servo'">周期 20ms · 脉宽 {{ (0.5 + (state.act.servoAngleDeg / 180) * 2).toFixed(2) }} ms ({{ state.act.servoAngleDeg }}°)</span>
+                <strong>{{ showPwmTrace ? 'PWM 20ms 方波实时占空比' : '传感器采样实时波形示波器' }}</strong>
+                <div class="flash-btn-row" style="gap: 4px;">
+                  <button type="button" class="mini-tool-btn" :class="{ active: !showPwmTrace }" @click="scopeOverrideMode = 'sensor'">传感曲线</button>
+                  <button type="button" class="mini-tool-btn" :class="{ active: showPwmTrace }" @click="scopeOverrideMode = 'pwm'">PWM 舵机</button>
+                </div>
+                <span v-if="showPwmTrace">周期 20ms · 脉宽 {{ (0.5 + (state.act.servoAngleDeg / 180) * 2).toFixed(2) }} ms ({{ state.act.servoAngleDeg }}°)</span>
                 <span v-else-if="latestSample">{{ latestSample.label }} = {{ latestSample.value }} {{ latestSample.unit }} ({{ state.telemetryHistory.length }} 采样)</span>
-                <span v-else>点击上方采集按钮生成实时曲线</span>
+                <span v-else>点击上方采集生成实时曲线</span>
               </div>
               <svg viewBox="0 0 400 95" class="scope-svg">
                 <line x1="10" y1="22" x2="390" y2="22" stroke="#1e293b" stroke-dasharray="3 3" />
                 <line x1="10" y1="53" x2="390" y2="53" stroke="#1e293b" stroke-dasharray="3 3" />
                 <line x1="10" y1="84" x2="390" y2="84" stroke="#334155" />
-                <path v-if="activeExp.primarySensorKey === 'servo'" :d="pwmSquarePath" fill="none" stroke="#f59e0b" stroke-width="2.2" />
+                <path v-if="showPwmTrace" :d="pwmSquarePath" fill="none" stroke="#f59e0b" stroke-width="2.2" />
                 <polyline v-else-if="scopePoints" :points="scopePoints" fill="none" stroke="#38bdf8" stroke-width="2.2" />
               </svg>
             </div>
@@ -1043,6 +607,4 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
-    </div>
-  </div>
 </template>

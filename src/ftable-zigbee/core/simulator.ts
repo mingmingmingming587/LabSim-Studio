@@ -166,7 +166,19 @@ export function createInitialZbSnapshot(): ZbBenchSnapshot {
   }
 }
 
-export function createZbSimulator(initial?: ZbBenchSnapshot) {
+export interface ZbCrossBoxBridge {
+  resolveSlot?: (nodeId: ZbNodeId) => SlotId | null
+  onQuickSetup?: (expId: string) => boolean
+  onResetToFactory?: () => boolean
+  onDispatchExternalFrame?: (hex: string) => ZbActionResult | null
+  onStateSync?: (
+    kind: 'install' | 'detach' | 'power' | 'commMode' | 'serialOpen' | 'hostBaud' | 'debugger',
+    payload?: Record<string, unknown>,
+  ) => void
+}
+
+export function createZbSimulator(initial?: ZbBenchSnapshot, bridge?: ZbCrossBoxBridge) {
+  let activeBridge: ZbCrossBoxBridge | null = bridge ?? null
   const state = reactive<ZbBenchSnapshot>(initial ?? createInitialZbSnapshot())
 
   function logEvent(level: ZbEventEntry['level'], message: string) {
@@ -189,6 +201,10 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
   }
 
   function getInstalledSlot(id: ZbNodeId): SlotId | null {
+    if (activeBridge?.resolveSlot) {
+      const s = activeBridge.resolveSlot(id)
+      if (s !== undefined) return s
+    }
     for (const s of SLOTS) {
       if (state.slots[s.id] === id) return s.id
     }
@@ -370,6 +386,7 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
       markStep('zb1-install')
       if (getInstalledSlot('zbSensor2')) markStep('zb2-install')
     }
+    activeBridge?.onStateSync?.('install', { nodeId, slotId })
     return { ok: true, message: `已将 ${ZB_MODULES[nodeId].shortName} 吸附到 ${slotId}` }
   }
 
@@ -378,11 +395,18 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
       return { ok: false, message: '安全联锁：请先断开实验台 12V 电源再拆卸模块！' }
     }
     const id = state.slots[slotId]
-    if (!id) return { ok: false, message: `${slotId} 当前为空。` }
+    if (!id) {
+      if (activeBridge?.onStateSync) {
+        activeBridge.onStateSync('detach', { slotId })
+        return { ok: true, message: `已清理 ${slotId}` }
+      }
+      return { ok: false, message: `${slotId} 当前为空。` }
+    }
     state.slots[slotId] = null
     if (state.debuggerAttachedSlot === slotId) state.debuggerAttachedSlot = null
     recomputeNetwork()
     logEvent('info', `已从 ${slotId} 拆下【${ZB_MODULES[id].shortName}】`)
+    activeBridge?.onStateSync?.('detach', { slotId })
     return { ok: true, message: `已拆下 ${ZB_MODULES[id].shortName}` }
   }
 
@@ -402,11 +426,13 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
       }
       logEvent('info', 'F-Table 电源已切断，全部射频与串口电路断电。')
     }
+    activeBridge?.onStateSync?.('power', { on })
   }
 
   function setCommMode(mode: 'rs232' | 'rs485') {
     state.commMode = mode
     logEvent('info', `通信总线切换为 ${mode.toUpperCase()}`)
+    activeBridge?.onStateSync?.('commMode', { mode })
   }
 
   function openSerial(open: boolean) {
@@ -418,6 +444,7 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
     } else {
       logEvent('info', `串口 ${state.comPort} 已关闭`)
     }
+    activeBridge?.onStateSync?.('serialOpen', { open })
   }
 
   function attachDebugger(slotId: SlotId | null) {
@@ -425,6 +452,7 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
     if (slotId && state.slots[slotId]) {
       logEvent('info', `CC Debugger 10P 排线已连接至 ${slotId}【${ZB_MODULES[state.slots[slotId]!].shortName}】`)
     }
+    activeBridge?.onStateSync?.('debugger', { slotId })
   }
 
   function setTopologyMode(mode: 'star' | 'tree') {
@@ -849,6 +877,10 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
       return runTransparentQueryConfig()
     }
     const lastSeg = decoded.segments.find((s) => s.label === '指令码')?.bytesHex ?? ''
+    if (bytes[0] === 0xfe && bytes.length >= 17 && (bytes[10] === 0x02 || bytes[10] === 0x03) && activeBridge?.onDispatchExternalFrame) {
+      const ext = activeBridge.onDispatchExternalFrame(clean)
+      if (ext) return ext
+    }
     if (lastSeg === '06 5B') {
       const cmd = bytes[15] ?? 0x01
       return controlRemoteAlarm(cmd === 0x01, 'zbSensor2')
@@ -857,6 +889,7 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
   }
 
   function setupExperimentQuick(expId: string) {
+    if (activeBridge?.onQuickSetup?.(expId)) return
     const exp = ZB_EXPERIMENTS.find((e) => e.id === expId)
     if (!exp) return
     state.activeExperimentId = expId
@@ -892,13 +925,27 @@ export function createZbSimulator(initial?: ZbBenchSnapshot) {
   }
 
   function resetToFactory() {
+    if (activeBridge?.onResetToFactory?.()) return
     const fresh = createInitialZbSnapshot()
     Object.assign(state, fresh)
     logEvent('ok', '已执行 1号实验箱（ZigBee）出厂恢复：全部参数与网络状态已清零。')
   }
 
+  function setBridge(b: ZbCrossBoxBridge | null) {
+    activeBridge = b
+  }
+
+  function setHostBaud(baud: number) {
+    state.hostBaud = baud
+    activeBridge?.onStateSync?.('hostBaud', { baud })
+  }
+
   return {
     state,
+    setBridge,
+    setHostBaud,
+    logPacket,
+    logEvent,
     getInstalledSlot,
     recomputeNetwork,
     installModule,

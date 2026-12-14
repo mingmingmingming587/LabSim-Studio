@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { bytesToHex, hexToBytes } from '../../core/protocol'
 import type { BenchSnapshot, FTableSimulator, UhfRegionCode } from '../../core/simulator'
+import CrossBoxGateControls from '../../../ftable-shared/CrossBoxGateControls.vue'
 
 const props = defineProps<{
   sim: FTableSimulator
@@ -191,11 +192,18 @@ function etcEntry() {
     applyRes({ ok: false, message: '未注册的 ETC 标签，请先绑定车牌！' })
     return
   }
+  const gate = props.sim.triggerStepperGate(true, '3.6 ETC入口')
+  if (!gate.ok) {
+    props.state.uhfEtcGate = 'closed'
+    applyRes({ ok: false, message: `RSU 识别成功，但入口道闸未动作：${gate.message}` })
+    return
+  }
   acc.onHighway = true
   acc.enterAt = Date.now()
   props.state.uhfEtcGate = 'entry_open'
-  props.sim.triggerStepperGate(true)
-  applyRes({ ok: true, message: `【ETC 入口放行】${acc.plate} 已驶入高速，入口道闸抬杆！` })
+  const remYuan = Math.floor(acc.balanceFen / 100)
+  props.sim.syncDisplayFeedback({ digits: [Math.min(9, Math.floor(remYuan / 10)), remYuan % 10], oledText: 'ETC ENTRY' })
+  applyRes({ ok: true, message: `【ETC 入口放行】${acc.plate} 已驶入高速，${gate.message}` })
 }
 function etcExit() {
   const startRes = props.sim.sendCommand('uhf900m', 0x0c, 0x95, [0x02])
@@ -220,11 +228,18 @@ function etcExit() {
     applyRes({ ok: false, message: `${acc.plate} ETC 余额不足（当前 ¥${(acc.balanceFen / 100).toFixed(2)}），拒绝抬杆！` })
     return
   }
+  const gate = props.sim.triggerStepperGate(true, '3.6 ETC出口')
+  if (!gate.ok) {
+    props.state.uhfEtcGate = 'closed'
+    applyRes({ ok: false, message: `扣费条件满足，但出口道闸未动作：${gate.message}` })
+    return
+  }
   acc.balanceFen -= tollFen
   acc.onHighway = false
   props.state.uhfEtcGate = 'exit_open'
-  props.sim.triggerStepperGate(true)
-  applyRes({ ok: true, message: `【ETC 出口自动扣费】${acc.plate} 扣通行费 ¥${etcTollYuan.value}，余额 ¥${(acc.balanceFen / 100).toFixed(2)}，抬杆放行！` })
+  const remYuan = Math.floor(acc.balanceFen / 100)
+  props.sim.syncDisplayFeedback({ digits: [Math.min(9, Math.floor(remYuan / 10)), remYuan % 10], oledText: `ETC -Y${etcTollYuan.value}` })
+  applyRes({ ok: true, message: `【ETC 出口扣费】${acc.plate} 扣费 ¥${etcTollYuan.value}，余额 ¥${(acc.balanceFen / 100).toFixed(2)}，${gate.message}` })
 }
 </script>
 
@@ -354,7 +369,8 @@ function etcExit() {
 
     <!-- 3.6 超高频 ETC 综合实验 -->
     <div v-else-if="expId === 'uhf-6'" class="panel-card scenario-card">
-      <h4>实验 3.6 · 高速公路 900M 超高频 ETC 不停车收费系统</h4>
+      <h4>实验 3.6 · 高速公路 900M 超高频 ETC 不停车收费系统（跨箱调用 2号箱执行器）</h4>
+      <CrossBoxGateControls :sim="sim" :state="state" :show-parking-extras="true" />
       <div class="scenario-stage barrier-stage" :class="state.uhfEtcGate">
         <div class="barrier-scene">
           <div class="etc-gantry">ETC 车道</div>
@@ -379,6 +395,7 @@ function etcExit() {
         <button type="button" class="btn-outline" @click="etcRecharge">充值</button>
         <button type="button" class="btn-primary" @click="etcEntry">出发启动·入口 (0C 95)</button>
         <button type="button" class="btn-warn" @click="etcExit">到达启动·出口扣费</button>
+        <button type="button" class="btn-ghost" @click="state.uhfEtcGate = 'closed'; sim.triggerStepperGate(false)">落杆</button>
       </div>
       <div class="mini-table">
         <div class="mini-table-head"><span>车牌</span><span>状态</span><span>余额</span></div>
