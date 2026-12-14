@@ -413,9 +413,17 @@ export const COMMAND_NAMES: Record<string, string> = {
   '06:5A': '步进电机控制·门禁/道闸/门锁（响应）',
 }
 
-export function getCommandName(cat: number, code: number): string {
+export function getCommandName(
+  cat: number,
+  code: number,
+  extraNames?: Record<string, string>,
+): string {
   const key = `${toHexByte(cat)}:${toHexByte(code)}`
-  return COMMAND_NAMES[key] ?? `自定义/扩展指令 (0x${toHexByte(cat)} 0x${toHexByte(code)})`
+  return (
+    extraNames?.[key] ??
+    COMMAND_NAMES[key] ??
+    `自定义/扩展指令 (0x${toHexByte(cat)} 0x${toHexByte(code)})`
+  )
 }
 
 export interface FrameSegment {
@@ -425,7 +433,13 @@ export interface FrameSegment {
   tone: 'head' | 'comm' | 'meta' | 'addr' | 'cmd' | 'payload' | 'crc'
 }
 
-export function annotateFrame(frame: ProtocolFrame): FrameSegment[] {
+export interface AnnotateFrameOptions {
+  extraCommandNames?: Record<string, string>
+  extraAddressNames?: Record<string, string>
+  payloadSummary?: (frame: ProtocolFrame) => string | undefined
+}
+
+export function annotateFrame(frame: ProtocolFrame, options?: AnnotateFrameOptions): FrameSegment[] {
   const commLabel =
     frame.commType === COMM_TYPE_RS485
       ? '有线 RS485 (0x1F)'
@@ -454,19 +468,23 @@ export function annotateFrame(frame: ProtocolFrame): FrameSegment[] {
     {
       label: '本地ID',
       bytesHex: bytesToHex(frame.localId),
-      meaning: addrEquals(frame.localId, HOST_ADDR) ? 'PC 上位机 (00 00 00 00)' : describeAddress(frame.localId),
+      meaning: addrEquals(frame.localId, HOST_ADDR)
+        ? 'PC 上位机 (00 00 00 00)'
+        : describeAddress(frame.localId, options?.extraAddressNames),
       tone: 'addr',
     },
     {
       label: '目标ID',
       bytesHex: bytesToHex(frame.targetId),
-      meaning: addrEquals(frame.targetId, HOST_ADDR) ? 'PC 上位机 (00 00 00 00)' : describeAddress(frame.targetId),
+      meaning: addrEquals(frame.targetId, HOST_ADDR)
+        ? 'PC 上位机 (00 00 00 00)'
+        : describeAddress(frame.targetId, options?.extraAddressNames),
       tone: 'addr',
     },
     {
       label: '指令码',
       bytesHex: `${toHexByte(frame.cmdCategory)} ${toHexByte(frame.cmdCode)}`,
-      meaning: getCommandName(frame.cmdCategory, frame.cmdCode),
+      meaning: getCommandName(frame.cmdCategory, frame.cmdCode, options?.extraCommandNames),
       tone: 'cmd',
     },
     {
@@ -478,7 +496,9 @@ export function annotateFrame(frame: ProtocolFrame): FrameSegment[] {
     {
       label: '参数内容',
       bytesHex: bytesToHex(frame.payload),
-      meaning: frame.payload.length ? `HEX 载荷 (${frame.payload.length}B)` : '无参数',
+      meaning:
+        options?.payloadSummary?.(frame) ??
+        (frame.payload.length ? `HEX 载荷 (${frame.payload.length}B)` : '无参数'),
       tone: 'payload',
     },
     {
@@ -491,8 +511,12 @@ export function annotateFrame(frame: ProtocolFrame): FrameSegment[] {
   ]
 }
 
-export function describeAddress(addr: readonly number[]): string {
+export function describeAddress(
+  addr: readonly number[],
+  extraNames?: Record<string, string>,
+): string {
   const hex = bytesToHex(addr)
+  if (extraNames?.[hex]) return extraNames[hex]
   const map: Record<string, string> = {
     '00 00 03 01': '125K 低频模块 (03:01)',
     '00 00 03 02': '13.56M 高频模块 (03:02)',

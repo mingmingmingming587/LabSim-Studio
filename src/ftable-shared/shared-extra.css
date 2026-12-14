@@ -1,0 +1,468 @@
+/* 1号实验箱（ZigBee）与 2号实验箱（传感器/执行器）共用扩展图形组件样式 */
+.ftable-rfid-root .host-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ftable-rfid-root .large-board {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.ftable-rfid-root .mag-slot.large-slot.occupied {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(14, 165, 233, 0.12));
+  border-style: solid;
+  border-color: rgba(16, 185, 129, 0.65);
+}
+
+.ftable-rfid-root .mag-slot.wrong-drop.highlight-allow {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+/* ZigBee SVG 星状/树状网络拓扑图 */
+.zb-topo-svg-box {
+  background: radial-gradient(circle at top, #0f172a, #090e1a);
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.zb-topo-svg {
+  width: 100%;
+  height: 230px;
+  display: block;
+}
+
+/* 串口终端回显框（ZigBee UART stdout） */
+.uart-terminal-box {
+  background: #0b1120;
+  color: #86efac;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  max-height: 145px;
+  overflow-y: auto;
+  line-height: 1.5;
+}
+
+/* 2号箱 实时滑块与场景联动控制条 */
+.env-slider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.env-slider-card {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+}
+
+.env-slider-card .row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.env-slider-card input[type='range'] {
+  width: 100%;
+}
+
+/* 2号箱 SVG 波形示波器 + PWM 脉宽图 */
+.scope-card {
+  background: #0a101d;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 8px 10px;
+  color: #e2e8f0;
+}
+
+.scope-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  margin-bottom: 4px;
+  color: #93c5fd;
+}
+
+.scope-svg {
+  width: 100%;
+  height: 108px;
+  display: block;
+}
+
+/* 执行器与显示外设矢量仿真面板 */
+.ext-display-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.nixie-digits {
+  display: inline-flex;
+  gap: 8px;
+  background: #090d16;
+  border: 2px solid #334155;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  color: #ef4444;
+  text-shadow: 0 0 12px rgba(239, 68, 68, 0.75);
+}
+
+.dot-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 16px);
+  gap: 3px;
+  background: #0b1120;
+  padding: 8px;
+  border-radius: 8px;
+  width: fit-content;
+}
+
+.dot-cell {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #1e293b;
+  border: 1px solid #334155;
+  cursor: pointer;
+}
+
+.dot-cell.lit {
+  background: #f43f5e;
+  border-color: #fda4af;
+  box-shadow: 0 0 6px rgba(244, 63, 94, 0.85);
+}
+
+.oled-screen-box {
+  background: #020617;
+  border: 2px solid #0284c7;
+  border-radius: 6px;
+  padding: 10px 12px;
+  min-height: 54px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: #38bdf8;
+  text-shadow: 0 0 6px rgba(56, 189, 248, 0.6);
+  display: flex;
+  align-items: center;
+}
+
+.keypad-4x4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.keypad-btn {
+  padding: 7px 4px;
+  border-radius: 6px;
+  border: 1px solid #94a3b8;
+  background: #f1f5f9;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.keypad-btn.last {
+  background: #dbeafe;
+  border-color: #2563eb;
+  color: #1e40af;
+}
+
+.touch-8-row {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+}
+
+.touch-pad-btn {
+  padding: 8px 2px;
+  border-radius: 999px;
+  border: 1px solid #94a3b8;
+  background: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.touch-pad-btn.last {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+/* 协议扩展板矢量缩略图 */
+.proto-ext-pcb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 100%;
+  background: linear-gradient(135deg, #0f172a, #1e293b);
+  border-radius: 6px;
+  color: #38bdf8;
+  padding: 4px;
+  font-size: 10.5px;
+  text-align: center;
+}
+
+/* 协议解剖与烧录副标签公共样式补充 */
+.ftable-rfid-root .flash-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ftable-rfid-root .flash-subtabs button {
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ftable-rfid-root .flash-subtabs button.active {
+  background: #0f172a;
+  color: #fff;
+  border-color: #0f172a;
+}
+
+.ftable-rfid-root .mini-tool-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ftable-rfid-root .mini-tool-btn.active {
+  background: #0284c7;
+  color: #fff;
+  border-color: #0284c7;
+}
+
+.ftable-rfid-root .hex-builder-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ftable-rfid-root .hex-input {
+  flex: 1;
+  min-width: 190px;
+  padding: 6px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ftable-rfid-root .dissect-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ftable-rfid-root .seg-chip {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+
+.ftable-rfid-root .seg-chip .seg-lbl {
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 700;
+}
+
+.ftable-rfid-root .seg-chip .seg-hex {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 2px 0;
+}
+
+.ftable-rfid-root .seg-chip .seg-desc {
+  font-size: 10.5px;
+  color: #334155;
+}
+
+.ftable-rfid-root .seg-chip.head { border-color: #cbd5e1; background: #f1f5f9; }
+.ftable-rfid-root .seg-chip.comm { border-color: #7dd3fc; background: #f0f9ff; }
+.ftable-rfid-root .seg-chip.addr { border-color: #c4b5fd; background: #f5f3ff; }
+.ftable-rfid-root .seg-chip.cmd { border-color: #fcd34d; background: #fffbeb; }
+.ftable-rfid-root .seg-chip.payload { border-color: #6ee7b7; background: #ecfdf5; }
+.ftable-rfid-root .seg-chip.crc { border-color: #fda4af; background: #fff1f2; }
+
+.ftable-rfid-root .code-editor {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: #0d1522;
+  color: #e2e8f0;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 9px 11px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.ftable-rfid-root .flasher-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ftable-rfid-root .flash-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ftable-rfid-root .build-output pre {
+  background: #0b1120;
+  color: #93c5fd;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+}
+
+.ftable-rfid-root .toast-float {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 50;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.28);
+  color: #fff;
+  background: #0f172a;
+}
+
+.ftable-rfid-root .toast-float.ok { background: #047857; }
+.ftable-rfid-root .toast-float.warn { background: #b45309; }
+.ftable-rfid-root .toast-float.error { background: #b91c1c; }
+
+.ftable-rfid-root .dir-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.ftable-rfid-root .dir-tag.tx { background: #dbeafe; color: #1e40af; }
+.ftable-rfid-root .dir-tag.rx { background: #dcfce7; color: #166534; }
+.ftable-rfid-root .dir-tag.air { background: #fef3c7; color: #92400e; }
+
+.ftable-rfid-root .pkt-table-wrap {
+  overflow-x: auto;
+  max-height: 240px;
+}
+
+.ftable-rfid-root .pkt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.ftable-rfid-root .pkt-table th,
+.ftable-rfid-root .pkt-table td {
+  text-align: left;
+  padding: 5px 7px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.ftable-rfid-root .pkt-table th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 700;
+}
+
+.ftable-rfid-root .checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ftable-rfid-root .check-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+}
+
+.ftable-rfid-root .check-item.done {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+
+.ftable-rfid-root .event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 11.5px;
+}
+
+.ftable-rfid-root .event-row {
+  display: flex;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: #f8fafc;
+}
+
+.ftable-rfid-root .event-row .ev-time {
+  font-family: var(--mono);
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.ftable-rfid-root .event-row.ok { background: #ecfdf5; color: #065f46; }
+.ftable-rfid-root .event-row.warn { background: #fffbeb; color: #92400e; }
+.ftable-rfid-root .event-row.error { background: #fef2f2; color: #991b1b; }
